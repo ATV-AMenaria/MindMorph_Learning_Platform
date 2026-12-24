@@ -85,3 +85,25 @@ def test_bounded_cli_output():
     with patch.object(runner, "_prefix", return_value=[sys.executable, "-c", "import sys; sys.stdout.write('a'*1000000); sys.stderr.write('b'*1000000)"]):
         with pytest.raises(runner.OutputLimitExceeded):
             runner._cli([], timeout=5)
+
+
+def test_react_dom_manifest_hash_is_crlf_independent(monkeypatch):
+    from pathlib import Path
+    from tools.runtime_profiles import manifest_hash
+
+    orig_read_bytes = Path.read_bytes
+    target_names = {"browser_build.cjs", "browser_run.cjs", "browser-seccomp.json"}
+
+    def read_lf(self):
+        data = orig_read_bytes(self)
+        return data.replace(b"\r\n", b"\n") if self.name in target_names else data
+
+    def read_crlf(self):
+        data = orig_read_bytes(self)
+        return data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n") if self.name in target_names else data
+
+    monkeypatch.setattr(Path, "read_bytes", read_lf)
+    lf_hash = manifest_hash("react-dom")
+    monkeypatch.setattr(Path, "read_bytes", read_crlf)
+    crlf_hash = manifest_hash("react-dom")
+    assert lf_hash == crlf_hash

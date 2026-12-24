@@ -57,7 +57,7 @@ class ContentAgent:
         )
 
         # Select prompt
-        system_prompt = CONTENT_PROMPTS.get(format_type.upper(), CONTENT_PROMPTS["C"])
+        system_prompt = CONTENT_PROMPTS.get((format_type or "C").upper(), CONTENT_PROMPTS["C"])
 
         if primary_language:
             system_prompt = (

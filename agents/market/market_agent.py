@@ -24,10 +24,10 @@ load_dotenv()
 logger = logging.getLogger(__name__)
 
 class MarketAnalysisAgent:
-    def __init__(self, scraper=None, multi_scraper=None):
+    def __init__(self, scraper=None, multi_scraper=None, llm_client=None):
         self.scraper = scraper or JobScraperService()
         self.multi_scraper = multi_scraper or MultiPlatformJobScraper()
-        self.llm = llm
+        self.llm = llm_client if llm_client is not None else llm
 
     # The scraper always fetches 10 (the actor's schema minimum) and the round-trip costs the
     # same for 1 as for 10, so sampling fewer than all of them discards evidence already paid for.
@@ -43,7 +43,7 @@ class MarketAnalysisAgent:
         # "Not specified" whatever it paid.
         low = job.get('ai_salary_min_value')
         high = job.get('ai_salary_max_value')
-        if not (low and high):
+        if low is None or high is None:
             return "not stated"
         currency = job.get('ai_salary_currency') or 'USD'
         unit = job.get('ai_salary_unit_text') or 'YEAR'
@@ -228,7 +228,8 @@ class MarketAnalysisAgent:
         )
         try:
             resp = await self.llm.ainvoke(prompt)
-            title = (resp.content or "").strip().strip('"').splitlines()[0].strip()
+            lines = (resp.content or "").strip().strip('"').splitlines()
+            title = lines[0].strip() if lines else ""
             return title or query
         except Exception:
             logger.exception("Market: job-title extraction failed, using raw query")

@@ -48,7 +48,7 @@ export function useDraft(scope: string, revision = "legacy") {
 
   useEffect(() => {
     const current = memory.get(key);
-    setDraft(current?.revision === revision ? current : { value: "", revision });
+    setState({ key, draft: current?.revision === revision ? current : { value: "", revision } });
     setPrevious(undefined);
     try {
       const raw = localStorage.getItem(key);
@@ -58,7 +58,7 @@ export function useDraft(scope: string, revision = "legacy") {
       const inMemory = memory.get(key);
       if (!inMemory && stored?.revision === revision && typeof stored.value === "string") {
         memory.set(key, stored);
-        setDraft(stored);
+        setState({ key, draft: stored });
       }
       const previous = memory.get(latestKey) ?? storedLatest;
       if (!memory.has(latestKey) && previous) memory.set(latestKey, previous);

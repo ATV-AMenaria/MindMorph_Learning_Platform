@@ -92,6 +92,29 @@ body {
   display: none;
 }
 
+.react-flow__controls {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.react-flow__controls-button {
+  background: #141926 !important;
+  color: #e2e8f0 !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1) !important;
+  fill: currentColor;
+}
+
+.react-flow__controls-button:hover {
+  background: #1e293b !important;
+  color: var(--color-gold) !important;
+}
+
+.react-flow__controls-button svg {
+  fill: currentColor;
+}
+
 /* Adaptive skill graph rewire (remedial nodes on a sub-40 grade re-rank the whole dagre layout).
    xyflow applies each node's position as an inline `transform` on this wrapper and never remounts it
    (stable ids), so a single transition here is enough to glide EVERY existing node to its new spot
@@ -216,6 +239,21 @@ body {
   background: transparent;
   font-size: 0.875rem;
   line-height: 1.6;
+}
+.lesson-prose table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.875rem;
+}
+.lesson-prose th,
+.lesson-prose td {
+  border: 1px solid oklch(100% 0 0 / 0.1);
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+}
+.lesson-prose th {
+  background: oklch(100% 0 0 / 0.04);
+  color: var(--color-text-strong);
 }
 
 /* ── Lesson skeleton loader ────────────────────────────────────────────────

@@ -10,8 +10,10 @@ import {
   Position,
   ReactFlow,
   type ReactFlowInstance,
+  useNodesInitialized,
+  useReactFlow,
 } from "@xyflow/react";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   FOCUS_PADDING_X,
   FOCUS_PADDING_Y,
@@ -20,6 +22,7 @@ import {
   NODE_HEIGHT,
   NODE_WIDTH,
   type NodeBox,
+  REACT_FLOW_MIN_ZOOM,
 } from "@/lib/graphLayout";
 import { STATUS_STYLE, displayStatus, incompletePrereqLabels, lockedNodeIds } from "@/lib/status";
 import type { LearningSession, NodeStatus } from "@/lib/types";
@@ -157,6 +160,9 @@ export function SkillGraph({
   const seenEdgeKeys = useRef<Set<string>>(new Set());
   const containerRef = useRef<HTMLDivElement>(null);
   const rfInstanceRef = useRef<ReactFlowInstance<Node<SkillNodeData>, Edge> | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const hasToggledExpand = useRef(false);
+  const didInitialFit = useRef(false);
   // Read inside each card's keydown handler, written here after every render — keeps `onOpen`'s
   // ever-changing identity (an inline arrow in the caller) out of the nodes/edges useMemo below.
   const onOpenRef = useRef(onOpen);
@@ -177,7 +183,7 @@ export function SkillGraph({
     );
   }, [session.skill_graph]);
 
-  const { nodes, edges } = useMemo(() => {
+  const { nodes, edges, startNodeId } = useMemo(() => {
     const graph = session.skill_graph;
     const status = displayStatus(graph, session.node_state);
     const locked = lockedNodeIds(graph, session.node_state);
@@ -236,8 +242,61 @@ export function SkillGraph({
       };
     });
 
-    return { nodes: rfNodes, edges: rfEdges };
+    return { nodes: rfNodes, edges: rfEdges, startNodeId };
   }, [session, graphEdges]);
+
+  const fitOverviewOrStart = (
+    instance: ReactFlowInstance<Node<SkillNodeData>, Edge>,
+    duration: number,
+  ) => {
+    const container = containerRef.current;
+    const rfNodes = instance.getNodes();
+    if (!container || rfNodes.length === 0) {
+      instance.fitView({ padding: 0.2, maxZoom: 1.5, duration });
+      return;
+    }
+    const boxes: Record<string, NodeBox> = {};
+    for (const n of rfNodes) {
+      boxes[n.id] = {
+        x: n.position.x,
+        y: n.position.y,
+        width: n.measured?.width || NODE_WIDTH,
+        height: n.measured?.height || NODE_HEIGHT,
+      };
+    }
+    const seed = startNodeId ?? rfNodes[0]?.id;
+    if (!seed) {
+      instance.fitView({ padding: 0.2, maxZoom: 1.5, duration });
+      return;
+    }
+    const focusIds = focusFrameIds(
+      [seed],
+      graphEdges,
+      boxes,
+      { width: container.clientWidth, height: container.clientHeight },
+    );
+    if (focusIds.length < rfNodes.length) {
+      instance.fitView({
+        nodes: focusIds.map((id) => ({ id })),
+        padding: { x: `${FOCUS_PADDING_X}px`, y: `${FOCUS_PADDING_Y}px` },
+        maxZoom: 1.1,
+        duration,
+      });
+    } else {
+      instance.fitView({ padding: 0.2, maxZoom: 1.5, duration });
+    }
+  };
+
+  useEffect(() => {
+    if (!hasToggledExpand.current) return;
+    const instance = rfInstanceRef.current;
+    if (!instance) return;
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const raf = requestAnimationFrame(() => {
+      fitOverviewOrStart(instance, reduceMotion ? 0 : 250);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [expanded]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Mark this render's ids/edge-keys as seen AFTER commit, so the next diff excludes them. Runs
   // post-commit (not during render), so StrictMode's dev double-invoke is harmless — Set.add is
@@ -307,13 +366,30 @@ export function SkillGraph({
   }, [focusNodeIds, graphEdges]);
 
   return (
-    <div ref={containerRef} className="surface h-[420px] overflow-hidden">
+    <div
+      ref={containerRef}
+      className={`surface relative overflow-hidden transition-[height] duration-300 ${
+        expanded ? "h-[min(74vh,720px)]" : "h-[420px]"
+      }`}
+    >
+      <div className="absolute right-3 top-3 z-10 flex items-center gap-2">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => {
+            hasToggledExpand.current = true;
+            setExpanded((v) => !v);
+          }}
+          className="accent-ring rounded-lg border border-white/15 bg-ink-900/85 px-3 py-1.5 text-xs font-medium text-text-strong backdrop-blur hover:border-white/30"
+        >
+          {expanded ? "Compact map" : "Expand map"}
+        </button>
+      </div>
       <ReactFlow
         nodes={nodes}
         edges={edges}
         nodeTypes={nodeTypes}
-        fitView
-        fitViewOptions={{ padding: 0.2, maxZoom: 1.5 }}
+        minZoom={REACT_FLOW_MIN_ZOOM}
         onInit={(instance) => {
           rfInstanceRef.current = instance;
         }}
@@ -330,7 +406,33 @@ export function SkillGraph({
       >
         <Background color="oklch(40% 0.02 270 / 0.4)" gap={22} />
         <Controls showInteractive={false} />
+        <InitialFitter
+          onReady={(instance) => {
+            rfInstanceRef.current = instance;
+            if (didInitialFit.current) return;
+            if (instance.getNodes().length === 0) return;
+            didInitialFit.current = true;
+            if (!focusNodeIds || focusNodeIds.length === 0) {
+              requestAnimationFrame(() => fitOverviewOrStart(instance, 0));
+            }
+          }}
+        />
       </ReactFlow>
     </div>
   );
+}
+
+function InitialFitter({
+  onReady,
+}: {
+  onReady: (instance: ReactFlowInstance<Node<SkillNodeData>, Edge>) => void;
+}) {
+  const initialized = useNodesInitialized();
+  const instance = useReactFlow<Node<SkillNodeData>, Edge>();
+  const onReadyRef = useRef(onReady);
+  onReadyRef.current = onReady;
+  useEffect(() => {
+    if (initialized) onReadyRef.current(instance);
+  }, [initialized, instance]);
+  return null;
 }

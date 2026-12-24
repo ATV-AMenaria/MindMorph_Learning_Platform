@@ -20,6 +20,21 @@ class CreateSessionRequest(BaseModel):
     scope: Optional[str] = None
     domain: Optional[str] = None
     request_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
+    daily_minutes: Optional[int] = Field(default=None, ge=5, le=480)
+    target_date: Optional[str] = Field(default=None, max_length=32)
+
+    @field_validator("query")
+    @classmethod
+    def _check_query(cls, v: str) -> str:
+        s = v.strip()
+        if not s:
+            raise ValueError("Query cannot be blank")
+        return s
+
+    @field_validator("target_date")
+    @classmethod
+    def _check_target_date(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_iso_date(v)
 
     @model_validator(mode="after")
     def normalize_profile(self):
@@ -32,6 +47,14 @@ class CreateSessionRequest(BaseModel):
 
 class FollowUpRequest(BaseModel):
     query: str = Field(..., min_length=1)
+
+    @field_validator("query")
+    @classmethod
+    def _check_query(cls, v: str) -> str:
+        s = v.strip()
+        if not s:
+            raise ValueError("Query cannot be blank")
+        return s
 
 
 class FollowUpResponse(BaseModel):
@@ -73,6 +96,14 @@ class AssessmentAnswersRequest(BaseModel):
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1)
     node_id: Optional[str] = None  # the open skill node, for grounding (optional)
+
+    @field_validator("message")
+    @classmethod
+    def _check_message(cls, v: str) -> str:
+        s = v.strip()
+        if not s:
+            raise ValueError("Message cannot be blank")
+        return s
 
 
 class FlagRequest(BaseModel):
@@ -130,3 +161,35 @@ class SessionResponse(BaseModel):
         self.learning_session = public_session(self.learning_session)
         self.grade_result = public_result(self.grade_result)
         return self
+
+
+def _validate_iso_date(v: Optional[str]) -> Optional[str]:
+    if v is None:
+        return None
+    s = v.strip()
+    if not s:
+        return None
+    from datetime import date
+    date.fromisoformat(s[:10])
+    return s[:10]
+
+
+class ScheduleUpdateRequest(BaseModel):
+    daily_minutes: Optional[int] = Field(default=None, ge=5, le=480)
+    target_date: Optional[str] = Field(default=None, max_length=32)
+    clear_target_date: bool = False
+    missed_days: Optional[list[int]] = None
+    add_missed_day: Optional[int] = Field(default=None, ge=0, le=365)
+    start_date: Optional[str] = Field(default=None, max_length=32)
+
+    @field_validator("target_date", "start_date")
+    @classmethod
+    def _check_dates(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_iso_date(v)
+
+    @field_validator("missed_days")
+    @classmethod
+    def _check_missed_days(cls, v: Optional[list[int]]) -> Optional[list[int]]:
+        if v is None:
+            return None
+        return sorted({d for d in v if 0 <= d <= 365})

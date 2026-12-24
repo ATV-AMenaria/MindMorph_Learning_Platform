@@ -11,7 +11,8 @@ EXERCISE_FIELDS = {"id", "revision", "format", "language", "statement", "groundi
 SESSION_FIELDS = {"session_id", "skill_graph", "skill_graph_mermaid", "summary", "review_passed",
     "review_notes", "academic_output", "market_output", "practical_output", "format_type", "grounding",
     "graph_identity", "public_query", "node_state", "lessons", "selected_node", "chat", "usage", "events",
-    "canonical", "learner_profile", "preferences", "primary_language", "scope", "domain", "timing", "assessment"}
+    "canonical", "learner_profile", "preferences", "primary_language", "scope", "domain", "timing", "assessment",
+    "schedule", "schedule_config"}
 
 
 def public_result(result):

@@ -35,16 +35,48 @@ async function authenticatedFetch(path: string, init?: RequestInit, authenticate
   return res;
 }
 
+function formatErrorDetail(detail: unknown): string | null {
+  if (typeof detail === "string" && detail.trim()) return detail;
+  if (Array.isArray(detail)) {
+    const messages = detail
+      .map((item) => {
+        if (typeof item === "string") return item.trim();
+        if (item && typeof item === "object" && "msg" in item) {
+          const msg = String((item as { msg?: unknown }).msg ?? "").replace(/^Value error,\s*/i, "").trim();
+          const loc = Array.isArray((item as { loc?: unknown }).loc)
+            ? (item as { loc: unknown[] }).loc.filter((part) => part !== "body").join(".")
+            : "";
+          return msg ? (loc ? `${loc}: ${msg}` : msg) : "";
+        }
+        return "";
+      })
+      .filter(Boolean);
+    if (messages.length > 0) return messages.join(" ");
+  }
+  return null;
+}
+
+async function readErrorDetail(res: Response, fallback: string): Promise<string> {
+  const body = await res.json().catch(() => null);
+  const detail = formatErrorDetail(body?.detail ?? body?.error);
+  if (detail) return detail;
+  if (res.status === 429) return "Too many requests. Please wait a moment and try again.";
+  return fallback;
+}
+
 async function req<T>(path: string, init?: RequestInit, authenticated = true): Promise<T> {
   const headers = new Headers(init?.headers);
   headers.set("Content-Type", "application/json");
   const res = await authenticatedFetch(path, { ...init, headers }, authenticated);
   if (!res.ok) {
     const body = await res.json().catch(() => null);
-    const detail = body?.detail;
-    if (res.status === 409 && detail?.error === "locked") throw new LockedError(detail?.pending ?? []);
-    // 503 (and friends) carry a safe string message — surface it verbatim for the UI to show.
-    throw new Error(typeof detail === "string" ? detail : `Request failed (${res.status}).`);
+    const rawDetail = body?.detail ?? body?.error;
+    if (res.status === 409 && rawDetail?.error === "locked") throw new LockedError(rawDetail?.pending ?? []);
+    // Surface string and validation-array details cleanly for the UI to show.
+    const detail = formatErrorDetail(rawDetail);
+    if (detail) throw new Error(detail);
+    if (res.status === 429) throw new Error("Too many requests. Please wait a moment and try again.");
+    throw new Error(`Request failed (${res.status}).`);
   }
   return res.json() as Promise<T>;
 }
@@ -91,11 +123,35 @@ export const api = {
     });
   },
 
-  createSession(userId: string, query: string, formatType = "B") {
+  createSession(userId: string, query: string, formatType = "B", schedule?: { daily_minutes?: number; target_date?: string | null }) {
     return req<StartSessionResponse>("/sessions", {
       method: "POST",
-      body: JSON.stringify({ user_id: userId, query, format_type: formatType }),
+      body: JSON.stringify({
+        user_id: userId,
+        query,
+        format_type: formatType,
+        ...(schedule?.daily_minutes ? { daily_minutes: schedule.daily_minutes } : {}),
+        ...(schedule?.target_date ? { target_date: schedule.target_date } : {}),
+      }),
     });
+  },
+
+  updateSchedule(
+    userId: string,
+    sessionId: string,
+    payload: {
+      daily_minutes?: number;
+      target_date?: string | null;
+      clear_target_date?: boolean;
+      missed_days?: number[];
+      add_missed_day?: number;
+      start_date?: string;
+    },
+  ) {
+    return req<SessionResponse>(
+      `/sessions/${encodeURIComponent(userId)}/${encodeURIComponent(sessionId)}/schedule`,
+      { method: "PATCH", body: JSON.stringify(payload) },
+    );
   },
 
   listSessions(userId: string) {
@@ -180,7 +236,7 @@ export const api = {
       },
     );
     if (!res.ok || !res.body) {
-      cb.onError(`Chat failed (${res.status}).`);
+      cb.onError(await readErrorDetail(res, `Chat failed (${res.status}).`));
       return;
     }
     let finished = false;
@@ -214,6 +270,8 @@ export const api = {
       scope?: string;
       domain?: string;
       request_id?: string;
+      daily_minutes?: number;
+      target_date?: string | null;
       onStage: (stage: string, label: string) => void;
       onDone: (res: StartSessionResponse) => void;
       onError: (m: string) => void;
@@ -231,10 +289,12 @@ export const api = {
         scope: opts.scope,
         domain: opts.domain,
         request_id: opts.request_id,
+        ...(opts.daily_minutes ? { daily_minutes: opts.daily_minutes } : {}),
+        ...(opts.target_date ? { target_date: opts.target_date } : {}),
       }),
     });
     if (!res.ok || !res.body) {
-      opts.onError(`Request failed (${res.status}).`);
+      opts.onError(await readErrorDetail(res, `Request failed (${res.status}).`));
       return;
     }
     let finished = false;

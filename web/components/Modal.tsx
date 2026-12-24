@@ -12,7 +12,7 @@ export function Modal({ label, onEscape, children, returnFocusId }: { label: str
     document.body.style.overflow = "hidden";
     const root = container.current!;
     const focusable = () => Array.from(root.querySelectorAll<HTMLElement>(
-      'button:not([disabled]), input:not([disabled]), a[href], textarea:not([disabled]), [tabindex="0"]',
+      'button:not([disabled]), input:not([disabled]), select:not([disabled]), a[href], textarea:not([disabled]), summary, [tabindex="0"]',
     )).filter((element) => element.getClientRects().length > 0);
     (focusable()[0] ?? root).focus();
     const keydown = (event: KeyboardEvent) => {

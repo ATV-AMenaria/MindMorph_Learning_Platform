@@ -171,3 +171,78 @@ def test_standalone_history_survives_reload_without_roadmap(monkeypatch):
     saved = gateway.get_standalone(repo, "u", exercise["id"])
     assert saved["attempts"] == 1 and saved["last_result"]["score"] == 100
     assert "node_state" not in saved and repo.list_sessions("u") == []
+
+
+def test_case_study_with_structured_method_is_ready_and_awards_mastery():
+    from agents.exercise.grading_schema import GradingArtifact
+
+    artifact = GradingArtifact(
+        format="case_study",
+        method="structured",
+        instructions="Submit JSON answering field `answer`.",
+    ).model_dump()
+    assert artifact["method"] == "structured"
+    artifact["checks"] = [{"id": "k1", "answer_key": "answer", "expected": 42, "max_points": 100}]
+    repo = InMemoryLearningSessionRepository()
+    exercise = {
+        "id": "case-structured",
+        "revision": "r1",
+        "format": "case_study",
+        "statement": "Compute answer.",
+        "origin": "generated",
+        "grading_artifact": artifact,
+    }
+    published = gateway.publish_exercise(repo, "u", exercise, context={"standalone": True})
+    assert published["status"] == "ready"
+    attempt, created = gateway.accept_and_evaluate(
+        repo, "u", published, '{"answer": 42}', "r1", "case-structured-1", context={"standalone": True}
+    )
+    assert created
+    result = attempt["result"]
+    assert result["status"] == "graded"
+    assert result["score"] == 100.0
+    assert result["mastery_eligible"] is True
+
+
+def test_case_study_rubric_retries_and_normalizes_crlf_without_bypassing_calibration(monkeypatch):
+    from types import SimpleNamespace
+    from agents.exercise import grader_agent
+
+    calls = []
+    verdicts = [
+        {"overall_feedback": "First pass", "criteria": [{"criterion_id": "c1", "earned_points": 80, "evidence": ["wrong quote"], "feedback": "Bad quote"}]},
+        {"overall_feedback": "Second pass", "criteria": [{"criterion_id": "c1", "earned_points": 80, "evidence": ["line one\nline two"], "feedback": "Solid"}]},
+    ]
+
+    class FakeStructuredLLM:
+        def invoke(self, messages):
+            calls.append(messages)
+            idx = min(len(calls) - 1, len(verdicts) - 1)
+            return SimpleNamespace(model_dump=lambda v=verdicts[idx]: v)
+
+    monkeypatch.setattr(grader_agent.llm, "with_structured_output", lambda *a, **k: FakeStructuredLLM())
+    result = grader_agent._grade_case_study(
+        "line one\r\nline two\r\nend",
+        {
+            "exercise_statement": "Write an analysis.",
+            "rubric": [{"criterion_id": "c1", "criterion": "Clarity", "max_points": 100}],
+        },
+    )
+    assert len(calls) == 2
+    assert result["status"] == "feedback_only"
+    assert result["score"] is None
+    assert result["mastery_eligible"] is False
+    assert result["calibration_verified"] is False
+
+
+def test_market_extract_job_title_handles_empty_llm_output():
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+    from agents.market.market_agent import MarketAnalysisAgent
+
+    fake_llm = Mock()
+    fake_llm.ainvoke = AsyncMock(return_value=SimpleNamespace(content='""\n   '))
+    agent = MarketAnalysisAgent(llm_client=fake_llm, scraper=Mock())
+    result = asyncio.run(agent.extract_job_title("Learn Rust async"))
+    assert result == "Learn Rust async"

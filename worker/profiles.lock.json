@@ -256,7 +256,7 @@
     "react-dom": {
       "image": "sha256:9af42848ad8618e3fa494e272f12a1bdeb93cfd7932d6e2ea29be0968e1e59ec",
       "revision": "2",
-      "manifest_hash": "67a72b8f22bb62e54713df25b6cd3a5602b37ecfdac01fadeb31f86e92b774af",
+      "manifest_hash": "9ac89040568e4f73da782cbabfad42fc0e261b5cc88f1175a00412370e026e96",
       "actual_versions": {
         "python": "3.11.18",
         "node": "v22.23.4",

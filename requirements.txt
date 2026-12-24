@@ -46,3 +46,6 @@ kafka-python
 
 # Local code knowledge graph (AST extraction; no API key).
 graphifyy==0.9.97
+
+# Time-aware roadmap scheduling (CP-SAT constraint solver).
+ortools

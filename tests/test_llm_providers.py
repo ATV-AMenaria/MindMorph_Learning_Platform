@@ -186,6 +186,27 @@ def test_parse_failure_retries_on_the_async_path_too():
     assert k1.calls == PARSE_RETRIES + 1
 
 
+def test_groq_json_validate_failed_400_retries_the_same_key():
+    err = _HttpError(400)
+    err.body = {"error": {"code": "json_validate_failed", "message": "Failed to generate JSON"}}
+    k1 = _StubModel("key1", error=err, fail_times=PARSE_RETRIES)
+    k2 = _StubModel("key2")
+    chain = ProviderChain([k1, k2], fallback=_StubModel("ollama"))
+    assert chain.invoke("hi") == "answer-from-key1"
+    assert k1.calls == PARSE_RETRIES + 1
+    assert k2.calls == 0
+
+
+def test_http_400_with_non_dict_error_body_does_not_crash():
+    for bad_body in ({"error": None}, {"error": "bad request"}, "raw error"):
+        err = _HttpError(400)
+        err.body = bad_body
+        k1 = _StubModel("key1", error=err)
+        chain = ProviderChain([k1], fallback=_StubModel("ollama"))
+        assert chain.invoke("hi") == "answer-from-ollama"
+        assert k1.calls == 1
+
+
 # --- transport failures ------------------------------------------------------------------------
 # An APIConnectionError (and its APITimeoutError subclass) never reached the API, so it carries no
 # HTTP status — the old status-code rule read that as "permanent" and told the reader to go hunt a

@@ -36,6 +36,7 @@ from services.mastery import (
     default_node_state,
     feedback_text,
 )
+from services.roadmap_scheduler import DEFAULT_DAILY_MINUTES, solve_roadmap_schedule
 
 # A correct diagnostic answer is a head-start, not mastery: land between the thresholds so the node
 # becomes `in_progress` (path preserved) — one MCQ shouldn't fully master a skill. Passing the node's
@@ -262,6 +263,76 @@ class StaleExerciseError(ValueError):
     pass
 
 
+def _refresh_schedule(ls: dict) -> None:
+    """Recompute ``ls['schedule']`` from current skill_graph, node_state, and schedule_config."""
+    if not ls.get("skill_graph") or not ls["skill_graph"].get("nodes"):
+        return
+    cfg = ls.setdefault(
+        "schedule_config",
+        {"daily_minutes": DEFAULT_DAILY_MINUTES, "missed_days": []},
+    )
+    ls["schedule"] = solve_roadmap_schedule(
+        skill_graph=ls["skill_graph"],
+        node_state=ls.get("node_state"),
+        format_type=ls.get("format_type") or "B",
+        daily_minutes=cfg.get("daily_minutes"),
+        target_date=cfg.get("target_date"),
+        start_date=cfg.get("start_date"),
+        missed_days=cfg.get("missed_days"),
+    )
+
+
+def replan_session_schedule(
+    ls: dict,
+    *,
+    daily_minutes: Optional[int] = None,
+    target_date: Optional[str] = None,
+    clear_target_date: bool = False,
+    missed_days: Optional[list[int]] = None,
+    add_missed_day: Optional[int] = None,
+    start_date: Optional[str] = None,
+) -> dict:
+    """Update schedule preferences/missed days and recalculate the OR-Tools roadmap schedule."""
+    cfg = ls.setdefault(
+        "schedule_config",
+        {"daily_minutes": DEFAULT_DAILY_MINUTES, "missed_days": []},
+    )
+    if daily_minutes is not None:
+        cfg["daily_minutes"] = daily_minutes
+    if clear_target_date:
+        cfg.pop("target_date", None)
+    elif target_date is not None:
+        cfg["target_date"] = target_date
+    if start_date is not None:
+        cfg["start_date"] = start_date
+    if missed_days is not None:
+        cfg["missed_days"] = sorted(
+            {int(d) for d in missed_days if isinstance(d, int) and not isinstance(d, bool) and d >= 0}
+        )
+    if (
+        add_missed_day is not None
+        and isinstance(add_missed_day, int)
+        and not isinstance(add_missed_day, bool)
+        and add_missed_day >= 0
+    ):
+        existing = set(cfg.get("missed_days") or [])
+        existing.add(int(add_missed_day))
+        cfg["missed_days"] = sorted(existing)
+
+    _refresh_schedule(ls)
+    sched = ls.get("schedule") or {}
+    record_event(
+        ls,
+        STAGES.SCHEDULE_REPLANNED,
+        daily_minutes=cfg.get("daily_minutes"),
+        target_date=cfg.get("target_date"),
+        missed_days=cfg.get("missed_days", []),
+        feasible=sched.get("feasible"),
+        estimated_days=sched.get("estimated_days"),
+    )
+    return ls
+
+
 @private_generation
 def new_learning_session(
     final_state: dict, 
@@ -270,6 +341,8 @@ def new_learning_session(
     primary_language: Optional[str] = None,
     scope: Optional[str] = None,
     domain: Optional[str] = None,
+    daily_minutes: Optional[int] = None,
+    target_date: Optional[str] = None,
 ) -> Optional[dict]:
     """Build a fresh ``learning_session`` dict from a SCOUT orchestration result.
 
@@ -310,7 +383,13 @@ def new_learning_session(
         "primary_language": primary_language,
         "scope": scope,
         "domain": domain,
+        "schedule_config": {
+            "daily_minutes": daily_minutes or DEFAULT_DAILY_MINUTES,
+            **({"target_date": target_date} if target_date else {}),
+            "missed_days": [],
+        },
     }
+    _refresh_schedule(ls)
     record_event(ls, STAGES.SESSION_CREATED,
                  node_count=len(skill_graph["nodes"]), format_type=format_type)
     # Diagnostic onboarding quiz (P2 #8): correct answers later pre-seed mastered nodes. Best-effort —
@@ -342,7 +421,9 @@ def _route_final_state(final_state: dict, format_type: str, timing: Optional[dic
                        preferences: Optional[dict] = None,
                        primary_language: Optional[str] = None,
                        scope: Optional[str] = None,
-                       domain: Optional[str] = None) -> dict:
+                       domain: Optional[str] = None,
+                       daily_minutes: Optional[int] = None,
+                       target_date: Optional[str] = None) -> dict:
     """Shape a finished orchestration-graph state into ``{route, learning_session, final_content,
     exercise}``. Only the SCOUT route yields a persistable ``learning_session`` (the adaptive loop);
     CONTENT/EXERCISE are transient. Shared by ``start_session`` and ``astream_session`` so the
@@ -351,7 +432,10 @@ def _route_final_state(final_state: dict, format_type: str, timing: Optional[dic
     route = final_state.get("route", "UNKNOWN")
     out = {"route": route, "learning_session": None, "final_content": None, "exercise": None}
     if route == "SCOUT":
-        ls = new_learning_session(final_state, format_type, preferences, primary_language, scope, domain)
+        ls = new_learning_session(
+            final_state, format_type, preferences, primary_language, scope, domain,
+            daily_minutes=daily_minutes, target_date=target_date,
+        )
         # Graph stages run before any session exists, so the spans are collected by the caller and
         # attached here — the one shaping point both the sync and streaming callers go through.
         # CONTENT/EXERCISE routes persist nothing, so their spans stay log-only.
@@ -382,7 +466,9 @@ def start_session(user_query: str, format_type: str = "B",
                   primary_language: Optional[str] = None,
                   scope: Optional[str] = None,
                   domain: Optional[str] = None,
-                  user_id: Optional[str] = None) -> dict:
+                  user_id: Optional[str] = None,
+                  daily_minutes: Optional[int] = None,
+                  target_date: Optional[str] = None) -> dict:
     """Fresh grounded planning; shared roadmap caches never contain private evidence."""
     profile = make_profile(preferences, primary_language, scope, domain, user_query)
     identity = uuid.uuid4().hex
@@ -394,7 +480,8 @@ def start_session(user_query: str, format_type: str = "B",
         final_state = _run_async(_get_orchestration_graph().ainvoke(inputs))
     final_state.update(graph_identity=identity, canonical_topic=identity, public_query=user_query)
     return _route_final_state(final_state, format_type, spans_payload(spans), preferences,
-                              profile.get("primary_language"), profile.get("scope"), profile.get("domain"))
+                              profile.get("primary_language"), profile.get("scope"), profile.get("domain"),
+                              daily_minutes=daily_minutes, target_date=target_date)
 
 
 @private_generation
@@ -403,7 +490,9 @@ async def astream_session(user_query: str, format_type: str = "B",
                           primary_language: Optional[str] = None,
                           scope: Optional[str] = None,
                           domain: Optional[str] = None,
-                          user_id: Optional[str] = None):
+                          user_id: Optional[str] = None,
+                          daily_minutes: Optional[int] = None,
+                          target_date: Optional[str] = None):
     """Streaming twin with the same caller context and no shared graph cache access."""
     profile = make_profile(preferences, primary_language, scope, domain, user_query)
     identity = uuid.uuid4().hex
@@ -419,7 +508,8 @@ async def astream_session(user_query: str, format_type: str = "B",
                 yield {"stage": node_name, "label": STAGE_LABELS.get(node_name, node_name)}
     final_state.update(graph_identity=identity, canonical_topic=identity, public_query=user_query)
     result = _route_final_state(final_state, format_type, spans_payload(spans), preferences,
-                                profile.get("primary_language"), profile.get("scope"), profile.get("domain"))
+                                profile.get("primary_language"), profile.get("scope"), profile.get("domain"),
+                                daily_minutes=daily_minutes, target_date=target_date)
     yield {"result": result}
 
 
@@ -529,8 +619,8 @@ def _repair_missing_grading_artifact(ls: dict, node_id: str) -> None:
         lesson["grading_repair_usage"] = repair_usage
         usage = ls.setdefault("usage", _empty_usage())
         for key in ("tokens_in", "tokens_out"):
-            usage[key] += repair_usage[key]
-        usage["est_cost_usd"] = round(usage["est_cost_usd"] + repair_usage["est_cost_usd"], 6)
+            usage[key] = usage.get(key, 0) + repair_usage[key]
+        usage["est_cost_usd"] = round(usage.get("est_cost_usd", 0.0) + repair_usage["est_cost_usd"], 6)
 
 
 @private_generation
@@ -592,10 +682,10 @@ def open_lesson(ls: dict, node_id: str, user_id: Optional[str] = None) -> dict:
             "usage": lesson_usage,
             "timing": spans_payload(spans),  # content vs exercise compose, beside the cost meter
         }
-        usage["composes"] += 1
-        usage["tokens_in"] += lesson_usage["tokens_in"]
-        usage["tokens_out"] += lesson_usage["tokens_out"]
-        usage["est_cost_usd"] = round(usage["est_cost_usd"] + lesson_usage["est_cost_usd"], 6)
+        usage["composes"] = usage.get("composes", 0) + 1
+        usage["tokens_in"] = usage.get("tokens_in", 0) + lesson_usage["tokens_in"]
+        usage["tokens_out"] = usage.get("tokens_out", 0) + lesson_usage["tokens_out"]
+        usage["est_cost_usd"] = round(usage.get("est_cost_usd", 0.0) + lesson_usage["est_cost_usd"], 6)
         logger.info(
             "service: lesson %s MISS tokens_in=%d out=%d cost=$%.4f%s",
             node_id, lesson_usage["tokens_in"], lesson_usage["tokens_out"], lesson_usage["est_cost_usd"],
@@ -604,7 +694,7 @@ def open_lesson(ls: dict, node_id: str, user_id: Optional[str] = None) -> dict:
         record_event(ls, STAGES.LESSON_OPENED, node_id=node_id, cache_hit=False)
     else:
         _repair_missing_grading_artifact(ls, node_id)
-        usage["cache_hits"] += 1
+        usage["cache_hits"] = usage.get("cache_hits", 0) + 1
         logger.info("service: lesson %s HIT (cache_hits=%d)", node_id, usage["cache_hits"])
         record_event(ls, STAGES.LESSON_OPENED, node_id=node_id, cache_hit=True)
     ls["lessons"][node_id].setdefault("exercise", {}).setdefault("revision", uuid.uuid4().hex)
@@ -742,7 +832,7 @@ def grade(ls: dict, node_id: str, solution: str, exercise_revision: Optional[str
             if exercise.get("language"):
                 grade_kwargs["expected_language"] = exercise["language"]
             result = adjudicated_result if adjudicated_result is not None else grade_submission(fmt, solution, artifact, **grade_kwargs)
-        result = normalize_grade_result(result, method=(result or {}).get("method", "execution" if fmt == "coding_challenge" else "rubric"))
+        result = normalize_grade_result(result, method=(result or {}).get("method") or ("execution" if fmt == "coding_challenge" else "rubric"))
         if result.get("harness_error"):
             # The generated grading harness is broken — the learner's submission was never actually
             # measured. Log loudly and record it as a GRADE failure, not an exercise result: no
@@ -770,6 +860,7 @@ def grade(ls: dict, node_id: str, solution: str, exercise_revision: Optional[str
             # completion check so a freshly-added remedial prerequisite correctly blocks "complete".
             with span("grade.adapt"):
                 new_node_ids = adapt_after_grade(ls, node_id)
+            _refresh_schedule(ls)
             if not has_event(ls, STAGES.PATH_COMPLETED) and is_session_complete(
                 ls["skill_graph"], ls["node_state"]
             ):
@@ -844,6 +935,7 @@ def grade_assessment(ls: dict, answers: list[int] | None = None, *, action: str 
     assessment["submitted"] = True
     assessment["status"] = "submitted"
     assessment["results"] = results
+    _refresh_schedule(ls)
     record_event(ls, STAGES.ASSESSMENT_SUBMITTED, total=len(questions), correct=correct)
     return ls
 

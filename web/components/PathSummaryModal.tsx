@@ -100,7 +100,7 @@ export function PathSummaryModal({ session, query, domain, onExplore }: PathSumm
           {/* Level breakdown */}
           <div className="mb-6">
             <p className="eyebrow mb-2.5">Skill Levels</p>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               {levels.foundational && (
                 <span className="rounded-lg px-3 py-1.5 text-xs font-medium border border-white/8 bg-ink-900/40 text-text-muted">
                   🟢 {levels.foundational} Foundational

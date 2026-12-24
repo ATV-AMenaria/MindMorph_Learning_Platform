@@ -157,20 +157,27 @@ class MultiPlatformJobScraper:
                     "ai_key_skills": skills if skills else [role_title],
                     "url": url,
                 })
-        except Exception:
-            logger.exception("MultiPlatformJobScraper: error searching %s", target["name"])
+        except Exception as exc:
+            logger.warning("MultiPlatformJobScraper: %s returned no results (%s)", target["name"], exc)
         return postings
 
     async def fetch_open_job_postings(self, role_title: str, max_total: int = 10) -> List[Dict[str, Any]]:
         """Asynchronously aggregates open JDs across Indeed, Naukri, Glassdoor, and open boards."""
-        # Query platforms in parallel threads to avoid blocking
+        # Query platforms in parallel threads to avoid blocking, bounded by timeout
         loop = asyncio.get_running_loop()
         tasks = [
             loop.run_in_executor(None, self.search_platform_jobs, role_title, target)
             for target in PLATFORM_SEARCH_TARGETS
         ]
 
-        platform_results = await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            platform_results = await asyncio.wait_for(
+                asyncio.gather(*tasks, return_exceptions=True),
+                timeout=12.0,
+            )
+        except asyncio.TimeoutError:
+            logger.warning("MultiPlatformJobScraper: open posting aggregation timed out for %r", role_title)
+            platform_results = []
 
         all_postings = []
         for res in platform_results:

@@ -74,7 +74,7 @@ class UniversityScraperService:
             query = f"{domain_topic} syllabus OR curriculum OR course outline ({site_filter})"
 
             logger.info("UniversityScraper: searching university curricula for query %r", domain_topic)
-            with DDGS() as ddgs:
+            with DDGS(timeout=8) as ddgs:
                 raw_results = list(ddgs.text(query, max_results=self.max_results))
 
             for r in raw_results:
@@ -116,13 +116,26 @@ class UniversityScraperService:
 
     async def get_grounded_curricula(self, domain_topic: str) -> List[Dict[str, Any]]:
         """Searches target universities and scrapes syllabus content."""
-        search_results = self.search_university_syllabi(domain_topic)
+        try:
+            search_results = await asyncio.wait_for(
+                asyncio.to_thread(self.search_university_syllabi, domain_topic),
+                timeout=10.0,
+            )
+        except asyncio.TimeoutError:
+            logger.warning("UniversityScraper: search timed out for %r", domain_topic)
+            return []
         if not search_results:
             return []
 
         # Scrape top 2-3 links concurrently to stay fast and avoid blocking
         tasks = [self.scrape_page_content(item["url"]) for item in search_results[:3]]
-        scraped_texts = await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            scraped_texts = await asyncio.wait_for(
+                asyncio.gather(*tasks, return_exceptions=True),
+                timeout=10.0,
+            )
+        except asyncio.TimeoutError:
+            scraped_texts = []
 
         grounded_items = []
         for i, item in enumerate(search_results[:3]):

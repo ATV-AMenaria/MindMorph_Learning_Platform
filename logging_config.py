@@ -33,8 +33,17 @@ def setup_logging(level: str | None = None) -> None:
     console.setFormatter(formatter)
 
     file_handler = RotatingFileHandler(
-        LOG_FILE, maxBytes=5_000_000, backupCount=3, encoding="utf-8"
+        LOG_FILE, maxBytes=5_000_000, backupCount=3, encoding="utf-8", delay=True
     )
+    _orig_rollover = file_handler.doRollover
+
+    def _safe_rollover() -> None:
+        try:
+            _orig_rollover()
+        except PermissionError:
+            pass
+
+    file_handler.doRollover = _safe_rollover  # type: ignore[method-assign]
     file_handler.setFormatter(formatter)
 
     root = logging.getLogger()

@@ -37,7 +37,7 @@ def manifest_hash(profile_id):
     if profile_id == "react-dom":
         from pathlib import Path
         worker = Path(__file__).resolve().parents[1] / "worker"
-        data["browser_template"] = {name: hashlib.sha256((worker / name).read_bytes()).hexdigest()
+        data["browser_template"] = {name: hashlib.sha256((worker / name).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
             for name in ("browser_build.cjs", "browser_run.cjs", "browser-seccomp.json")}
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 

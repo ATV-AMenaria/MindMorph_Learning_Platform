@@ -10,6 +10,10 @@ class SkillNode(BaseModel):
         default=None,
         description="Difficulty tier: one of 'foundational', 'intermediate', 'advanced'",
     )
+    estimated_minutes: Optional[int] = Field(
+        default=None,
+        description="Optional estimated total study + practice minutes for this skill",
+    )
 
 
 class SkillEdge(BaseModel):

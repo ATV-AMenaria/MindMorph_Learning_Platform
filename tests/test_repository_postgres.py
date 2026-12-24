@@ -145,9 +145,19 @@ with TestClient(app) as client:
                                     capture_output=True, timeout=30, cwd=ROOT,
                                     env={**os.environ, "MINDMORPH_STORE": "postgres", "GROQ_API_KEYS": ""})
             assert result.returncode == 0, result.stderr[-2000:]
-            # HTTP responses normalize legacy diagnostics and omit private graders;
+            import copy
+            from services.learning_service import _refresh_schedule
+            # HTTP responses lazily hydrate missing schedule, normalize legacy diagnostics, and omit private graders;
             # persistence must still retain the original saved representation.
-            assert json.loads(result.stdout.strip().splitlines()[-1]) == public_session(state)
+            expected_state = copy.deepcopy(state)
+            _refresh_schedule(expected_state)
+            expected = public_session(expected_state)
+            actual = json.loads(result.stdout.strip().splitlines()[-1])
+            if isinstance(actual.get("schedule"), dict):
+                actual["schedule"].pop("solver_time_ms", None)
+            if isinstance(expected.get("schedule"), dict):
+                expected["schedule"].pop("solver_time_ms", None)
+            assert actual == expected
             assert repo.get(user_id, "restart") == state
     finally:
         repo.delete(user_id, "restart")

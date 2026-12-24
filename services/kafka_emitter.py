@@ -51,8 +51,10 @@ def get_kafka_producer():
             bootstrap_servers=servers.split(","),
             value_serializer=lambda v: json.dumps(v).encode("utf-8"),
             key_serializer=lambda k: str(k).encode("utf-8") if k else None,
-            retries=2,
+            retries=1,
             request_timeout_ms=3000,
+            bootstrap_timeout_ms=2000,
+            max_block_ms=2000,
         )
         logger.info("Kafka producer connected successfully.")
     except ImportError:

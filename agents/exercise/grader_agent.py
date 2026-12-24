@@ -277,7 +277,7 @@ def _grade_case_study(solution_text: str, artifact: dict) -> Optional[dict]:
         published = {}
         for index, criterion in enumerate(rubric):
             identifier = criterion.get("criterion_id") or f"c{index + 1}"
-            bound = criterion.get("weight")
+            bound = criterion.get("weight") if "weight" in criterion else criterion.get("max_points")
             if identifier in published or type(bound) is not int or not 0 < bound <= 100:
                 raise ValueError("Invalid rubric bounds")
             published[identifier] = {**criterion, "criterion_id": identifier, "max_points": bound}
@@ -289,17 +289,38 @@ def _grade_case_study(solution_text: str, artifact: dict) -> Optional[dict]:
         structured_llm = llm.with_structured_output(RubricScore, method="json_schema")
         messages = chat_prompt.format_messages(rubric=json.dumps(list(published.values())),
             exercise=artifact["exercise_statement"], submission=solution_text)
-        stage = 'provider'
-        verdict = structured_llm.invoke(messages).model_dump()
-        stage = 'criteria'
-        outcomes = verdict.get("criteria", [])
-        if {c["criterion_id"] for c in outcomes} != set(published) or len(outcomes) != len(published):
-            raise ValueError("The judge omitted or duplicated published criteria")
-        stage = 'evidence'
-        for criterion in outcomes:
-            criterion["max_points"] = published[criterion["criterion_id"]]["max_points"]
-            if criterion["earned_points"] > 0 and any(span not in solution_text for span in criterion["evidence"]):
+        normalized_solution = solution_text.replace("\r\n", "\n")
+        from langchain_core.messages import HumanMessage
+        verdict = {}
+        for attempt in range(2):
+            stage = 'provider'
+            verdict = structured_llm.invoke(messages).model_dump()
+            stage = 'criteria'
+            outcomes = verdict.get("criteria", [])
+            if {c["criterion_id"] for c in outcomes} != set(published) or len(outcomes) != len(published):
+                if attempt == 0:
+                    messages = [*messages, HumanMessage(content=(
+                        f"Your previous JSON omitted or duplicated criterion IDs. "
+                        f"Include EVERY published criterion_id exactly once: {sorted(published)}."))]
+                    continue
+                raise ValueError("The judge omitted or duplicated published criteria")
+            stage = 'evidence'
+            ungrounded = []
+            for criterion in outcomes:
+                criterion["max_points"] = published[criterion["criterion_id"]]["max_points"]
+                if criterion["earned_points"] > 0 and any(
+                    not isinstance(span, str) or not span.strip() or span.replace("\r\n", "\n") not in normalized_solution
+                    for span in criterion["evidence"]
+                ):
+                    ungrounded.append(criterion["criterion_id"])
+            if ungrounded:
+                if attempt == 0:
+                    messages = [*messages, HumanMessage(content=(
+                        f"Evidence quotes for criteria {ungrounded} were not exact verbatim substrings of the submission. "
+                        "Either copy exact character-for-character quotes from the submission or set earned_points=0."))]
+                    continue
                 raise ValueError("The judge evidence is not grounded in the submission")
+            break
         return normalize_grade_result({**verdict, "status": "graded"}, method="rubric", calibrated=False)
     except Exception:
         logger.warning("Grader: rubric evidence unavailable or invalid")

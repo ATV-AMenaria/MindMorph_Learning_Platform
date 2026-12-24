@@ -10,9 +10,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from persistence.errors import StorageUnavailableError, SessionConflictError
-from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
-from slowapi.middleware import SlowAPIMiddleware
 
 from logging_config import setup_logging
 
@@ -24,7 +22,7 @@ logger = logging.getLogger(__name__)
 import config  # noqa: E402,F401
 
 from api.auth_routes import auth_router  # noqa: E402
-from api.limiter import limiter  # noqa: E402
+from api.limiter import MindMorphSlowAPIMiddleware, limiter, rate_limit_exceeded_handler  # noqa: E402
 from api.middleware.auth_middleware import JWTAuthenticationMiddleware  # noqa: E402
 from api.routes import router  # noqa: E402
 
@@ -32,10 +30,10 @@ app = FastAPI(title="MindMorph API", version="1.0.0")
 
 # Attach slowapi rate limiter state and exception handler
 app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
 
 # 1. Rate Limiting Middleware
-app.add_middleware(SlowAPIMiddleware)
+app.add_middleware(MindMorphSlowAPIMiddleware)
 
 # 2. JWT Authentication & Security Middleware
 app.add_middleware(JWTAuthenticationMiddleware)
@@ -67,11 +65,13 @@ async def session_conflict(_request, exc):
 
 
 @app.get("/health")
+@limiter.exempt
 def health() -> dict:
     return {"status": "ok", "store": os.getenv("MINDMORPH_STORE", "postgres")}
 
 
 @app.get("/ready")
+@limiter.exempt
 def ready():
     store = os.getenv("MINDMORPH_STORE", "postgres").lower()
     if store == "memory":

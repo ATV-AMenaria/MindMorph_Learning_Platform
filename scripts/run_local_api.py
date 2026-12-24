@@ -25,7 +25,7 @@ def main():
     cli = _prefix()
     hold = None
     if Path(cli[0]).stem.lower() == 'wsl':
-        hold = subprocess.Popen(cli[:-1] + ['sleep', 'infinity'], stdout=subprocess.DEVNULL,
+        hold = subprocess.Popen(cli[:-1] + ['sleep', 'infinity'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
         atexit.register(hold.terminate)
     if os.getenv('MINDMORPH_STORE', 'postgres') == 'postgres':

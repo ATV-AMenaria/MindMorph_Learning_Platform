@@ -32,6 +32,7 @@ class STAGES:
     COMPOSE_FAILURE = "compose_failure"
     GRADE_FAILURE = "grade_failure"
     CONTENT_FLAGGED = "content_flagged"
+    SCHEDULE_REPLANNED = "schedule_replanned"
 
 
 def record_event(ls: dict, stage: str, **fields: Any) -> None:

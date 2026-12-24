@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { GradeResult } from "@/lib/types";
 
 export interface PracticeAttempt {
   score: number;
@@ -24,10 +25,33 @@ function displayDate(ts?: string): string {
   return new Date(ts).toLocaleString();
 }
 
-export function PracticeHistory({ events, nodeId, label }: { events: unknown; nodeId: string; label: string }) {
+const UNSCORED_STATUS_LABEL: Record<string, string> = {
+  feedback_only: "Feedback only",
+  needs_evidence: "Needs verification",
+  pending: "Pending",
+  retryable_error: "Incomplete",
+  platform_error: "Unavailable",
+  invalid_submission: "Not assessed",
+};
+
+export function PracticeHistory({
+  events,
+  nodeId,
+  label,
+  exerciseHistory,
+}: {
+  events: unknown;
+  nodeId: string;
+  label: string;
+  exerciseHistory?: GradeResult[];
+}) {
   const [expanded, setExpanded] = useState(false);
   const attempts = practiceAttempts(events, nodeId);
   const shown = expanded ? attempts : attempts.slice(0, 5);
+  const unscored = (exerciseHistory ?? [])
+    .filter((h) => !h.harness_error && (h.score == null || h.mastery_eligible === false))
+    .slice()
+    .reverse();
 
   return (
     <section aria-labelledby="practice-history-heading" className="surface mt-6 overflow-hidden p-5 md:p-7">
@@ -47,6 +71,24 @@ export function PracticeHistory({ events, nodeId, label }: { events: unknown; no
             <thead className="text-xs uppercase tracking-wider text-text-muted"><tr><th scope="col" className="py-2 pr-4">Score</th><th scope="col" className="py-2">Date</th></tr></thead>
             <tbody>{shown.map((attempt, index) => <tr key={`${attempt.ts ?? "missing"}-${index}`} className="border-t border-white/5"><td className="py-2 pr-4 font-medium text-text">{attempt.score}%</td><td className="py-2 text-text-muted">{displayDate(attempt.ts)}</td></tr>)}</tbody>
           </table>
+        </div>
+      )}
+      {unscored.length > 0 && (
+        <div className="mt-4 border-t border-white/10 pt-3">
+          <p className="text-xs uppercase tracking-wider text-text-muted">Recent feedback &amp; non-mastery checks</p>
+          <ul className="mt-2 space-y-2 text-sm">
+            {unscored.slice(0, 5).map((item, index) => (
+              <li key={item.attempt_id ?? index} className="rounded-lg border border-white/8 bg-ink-900/50 px-3 py-2">
+                <span className="font-medium text-text-strong">
+                  {UNSCORED_STATUS_LABEL[item.status ?? ""] ?? "Feedback"}
+                </span>
+                {item.score != null && (
+                  <span className="ml-2 text-xs text-text-muted">({Math.round(item.score)}%, does not change mastery)</span>
+                )}
+                {item.feedback && <p className="mt-1 text-xs text-text-muted">{item.feedback}</p>}
+              </li>
+            ))}
+          </ul>
         </div>
       )}
     </section>
