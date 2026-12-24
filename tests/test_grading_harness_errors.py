@@ -30,7 +30,7 @@ _BROKEN_TESTS = [
     "from solution import prepare_and_fit",
     (
         "def test_regression_case():\n"
-        "    from sklearn.datasets import make_regression\n"
+        "    from missing_ml_pkg.datasets import make_regression\n"
         "    X, y = make_regression(n_samples=10, n_features=2)\n"
         "    assert prepare_and_fit(csv_path='regression.csv') is not None\n"
     ),
@@ -57,12 +57,12 @@ def test_broken_artifact_from_live_run_is_a_harness_error_not_a_zero():
     result = execute_tests("def prepare_and_fit(**kw):\n    return 1\n", "\n".join(_BROKEN_TESTS))
     assert result["harness_error"] is True
     assert "score" not in result  # nothing was measured, so no score may be reported
-    assert any("sklearn" in f for f in result["failures"])
+    assert any("missing_ml_pkg" in f for f in result["failures"])
 
 
 @pytest.mark.parametrize("tests,needle", [
     # Missing third-party library in the grading interpreter.
-    (["def test_x():\n    import sklearn\n    assert True\n"], "sklearn"),
+    (["def test_x():\n    import missing_ml_pkg\n    assert True\n"], "missing_ml_pkg"),
     # Test module uses a name it never imported.
     (["def test_x():\n    df = pd.DataFrame({'a': [1]})\n    assert df is not None\n"], "never imported"),
     # Test expects a data file the sandbox has no way to contain.
