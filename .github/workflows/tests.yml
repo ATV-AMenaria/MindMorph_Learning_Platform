@@ -73,7 +73,7 @@ jobs:
         run: docker rm -f mindmorph-remaining-tests-ci
 
   e2e:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: web

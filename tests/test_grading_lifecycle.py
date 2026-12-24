@@ -220,7 +220,11 @@ def test_case_study_rubric_retries_and_normalizes_crlf_without_bypassing_calibra
             idx = min(len(calls) - 1, len(verdicts) - 1)
             return SimpleNamespace(model_dump=lambda v=verdicts[idx]: v)
 
-    monkeypatch.setattr(grader_agent.llm, "with_structured_output", lambda *a, **k: FakeStructuredLLM())
+    monkeypatch.setattr(
+        grader_agent,
+        "llm",
+        SimpleNamespace(with_structured_output=lambda *a, **k: FakeStructuredLLM()),
+    )
     result = grader_agent._grade_case_study(
         "line one\r\nline two\r\nend",
         {
