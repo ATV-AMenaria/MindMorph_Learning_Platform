@@ -71,14 +71,14 @@ def capabilities():
 
 
 def readiness(exercise, artifact, verification=None):
-    if exercise.get("format") == "case_study" or artifact.get("method") == "rubric":
-        return "feedback_only" if artifact.get("rubric") else "needs_evidence"
     if artifact.get("method") == "structured":
         try:
             _structured_spec(artifact)
             return "ready"
         except (ValueError, TypeError, KeyError):
             return "needs_evidence"
+    if exercise.get("format") == "case_study" or artifact.get("method") == "rubric":
+        return "feedback_only" if artifact.get("rubric") else "needs_evidence"
     profile = artifact.get("execution_profile")
     capability = capabilities().get(profile, {})
     if capability.get("available") and artifact.get("io_checks") and (verification or {}).get("verified") is True:
@@ -251,7 +251,7 @@ def with_attempt_history(repo, user, sid, ls):
 @private_generation
 def _evaluate(package, solution):
     artifact = package["artifact"]
-    method = artifact.get("method", "execution" if package["task_context"]["format"] == "coding_challenge" else "rubric")
+    method = artifact.get("method") or ("execution" if package["task_context"]["format"] == "coding_challenge" else "rubric")
     if not solution.strip():
         return outcome("invalid_submission", "Enter a solution before submitting.", method)
     if len(solution.encode()) > 256 * 1024:
@@ -570,7 +570,11 @@ def accept_and_evaluate(repo, user, exercise, solution, revision, attempt_id, *,
         result = outcome("retryable_error", "Assessment is temporarily unavailable. Your submission was accepted.")
     finally:
         _evaluation_deadline.reset(deadline_token)
-    result = normalize_grade_result(result, method=result.get("method", "execution"), calibrated=False)
+    result = normalize_grade_result(
+        result,
+        method=(result.get("method") if isinstance(result, dict) else None) or "execution",
+        calibrated=False,
+    )
     result["attempt_id"] = attempt_id
     token = attempt["lease_token"]
     attempt = store.complete_attempt(user, key, token, result)

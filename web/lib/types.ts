@@ -13,6 +13,53 @@ export interface SkillNode {
   label: string;
   description: string;
   level?: "foundational" | "intermediate" | "advanced" | null;
+  estimated_minutes?: number | null;
+}
+
+export interface ScheduleUnit {
+  unit_id: string;
+  node_id: string;
+  node_label: string;
+  title: string;
+  kind: "study" | "practice" | "remedial";
+  duration_minutes: number;
+  part_index: number;
+  part_total: number;
+}
+
+export interface ScheduleDay {
+  day_index: number;
+  day_number: number;
+  date: string;
+  is_missed: boolean;
+  capacity_minutes: number;
+  allocated_minutes: number;
+  units: ScheduleUnit[];
+}
+
+export interface RoadmapSchedule {
+  status: "optimal" | "infeasible_target" | "completed";
+  feasible: boolean;
+  daily_minutes: number;
+  start_date: string;
+  target_date: string | null;
+  missed_days: number[];
+  completed_nodes: string[];
+  remaining_units: number;
+  remaining_minutes: number;
+  estimated_days: number;
+  extra_days_needed: number;
+  recommended_daily_minutes: number | null;
+  feasibility_note: string;
+  days: ScheduleDay[];
+  solver_time_ms: number;
+}
+
+export interface ScheduleConfig {
+  daily_minutes: number;
+  target_date?: string | null;
+  start_date?: string | null;
+  missed_days?: number[];
 }
 
 export interface SkillEdge {
@@ -175,6 +222,8 @@ export interface LearningSession {
   assessment?: Assessment | null;
   chat?: ChatMessage[];
   events?: LearningEvent[];
+  schedule?: RoadmapSchedule | null;
+  schedule_config?: ScheduleConfig | null;
 }
 
 export interface SessionMeta {

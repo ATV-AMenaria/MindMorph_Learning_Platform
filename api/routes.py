@@ -16,7 +16,7 @@ import os
 import secrets
 import uuid
 
-from fastapi import APIRouter, File, Header, HTTPException, Request, UploadFile
+from fastapi import APIRouter, File, Header, HTTPException, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
 
 from api.limiter import limiter
@@ -31,6 +31,7 @@ from api.schemas import (
     RunRequest,
     NewPracticeRequest,
     IngestResponse,
+    ScheduleUpdateRequest,
     SessionMeta,
     SessionResponse,
     StartSessionResponse,
@@ -53,6 +54,7 @@ from services.learning_service import (
     grade,
     grade_assessment,
     open_lesson,
+    replan_session_schedule,
     start_session,
     tutor_retrieval_query,
 )
@@ -168,7 +170,7 @@ def _get_authed_user_id(request: Request, fallback_user_id: str | None = None) -
 
 def _load_or_404(repo, authed_user_id: str, session_id: str, target_user_id: str | None = None) -> dict:
     """Load session and verify multi-tenant ownership."""
-    if target_user_id and target_user_id != authed_user_id:
+    if target_user_id is not None and target_user_id != authed_user_id:
         raise HTTPException(
             status_code=403, detail="Forbidden: You do not have permission to access another user's session"
         )
@@ -178,9 +180,18 @@ def _load_or_404(repo, authed_user_id: str, session_id: str, target_user_id: str
     return ls
 
 
+def _session_response(repo, user_id: str, session_id: str, ls: dict, **extra) -> SessionResponse:
+    """Return a public SessionResponse hydrated with persisted attempt history."""
+    return SessionResponse(
+        session_id=session_id,
+        learning_session=gateway.with_attempt_history(repo, user_id, session_id, ls),
+        **extra,
+    )
+
+
 @router.post("/sessions/followup", response_model=FollowUpResponse)
 @limiter.limit("15/minute")
-def get_followup_questions(request: Request, req: FollowUpRequest) -> FollowUpResponse:
+def get_followup_questions(request: Request, response: Response, req: FollowUpRequest) -> FollowUpResponse:
     """Generate follow-up questions before creating a session."""
     try:
         result = generate_followup(req.query)
@@ -191,24 +202,25 @@ def get_followup_questions(request: Request, req: FollowUpRequest) -> FollowUpRe
     return FollowUpResponse(**result)
 
 
+def _creation_extra(req: CreateSessionRequest) -> dict:
+    extra = {"user_id": req.user_id}
+    for field in ("preferences", "primary_language", "scope", "domain", "daily_minutes", "target_date"):
+        val = getattr(req, field)
+        if val is not None:
+            extra[field] = val
+    return extra
+
+
 @router.post("/sessions", response_model=StartSessionResponse)
 @limiter.limit("10/minute")
-def create_session(request: Request, req: CreateSessionRequest) -> StartSessionResponse:
+def create_session(request: Request, response: Response, req: CreateSessionRequest) -> StartSessionResponse:
     """Run orchestration for a query. Only the SCOUT route yields a persisted learning_session."""
     req.user_id = _get_authed_user_id(request, req.user_id)
     repo = get_default_repository()
     replay = _accept_creation(req, repo)
     if replay:
         return replay
-    extra = {"user_id": req.user_id}
-    if req.preferences is not None:
-        extra["preferences"] = req.preferences
-    if req.primary_language is not None:
-        extra["primary_language"] = req.primary_language
-    if req.scope is not None:
-        extra["scope"] = req.scope
-    if req.domain is not None:
-        extra["domain"] = req.domain
+    extra = _creation_extra(req)
 
     try:
         result = start_session(req.query, req.format_type, **extra)
@@ -230,15 +242,7 @@ async def create_session_stream(request: Request, req: CreateSessionRequest) -> 
 
     repo = get_default_repository()
     replay = await asyncio.to_thread(_accept_creation, req, repo)
-    extra = {"user_id": req.user_id}
-    if req.preferences is not None:
-        extra["preferences"] = req.preferences
-    if req.primary_language is not None:
-        extra["primary_language"] = req.primary_language
-    if req.scope is not None:
-        extra["scope"] = req.scope
-    if req.domain is not None:
-        extra["domain"] = req.domain
+    extra = _creation_extra(req)
 
     async def gen():
         if replay:
@@ -253,13 +257,16 @@ async def create_session_stream(request: Request, req: CreateSessionRequest) -> 
                 resp = await asyncio.to_thread(_finish_creation, req, repo, result)
                 yield _sse({"done": True, "session": resp.model_dump()})
         except (StorageUnavailableError, SessionConflictError) as exc:
-            _creation_failed(req, repo)
+            await asyncio.to_thread(_creation_failed, req, repo)
             yield _sse({"error": str(exc)})
         except asyncio.CancelledError:
-            _creation_failed(req, repo)
+            try:
+                await asyncio.to_thread(_creation_failed, req, repo)
+            except Exception:
+                pass
             raise
         except Exception:
-            _creation_failed(req, repo)
+            await asyncio.to_thread(_creation_failed, req, repo)
             logger.error("api: create_session_stream failed")
             yield _sse({"error": GEN_FAILED})
 
@@ -279,41 +286,99 @@ def get_session(request: Request, user_id: str, session_id: str) -> SessionRespo
     authed_user_id = _get_authed_user_id(request, user_id)
     repo = get_default_repository()
     ls = _load_or_404(repo, authed_user_id, session_id, target_user_id=user_id)
-    return SessionResponse(session_id=session_id, learning_session=gateway.with_attempt_history(repo, user_id, session_id, ls))
+    if ls.get("schedule") is None and ls.get("skill_graph", {}).get("nodes"):
+        from services.learning_service import _refresh_schedule
+        _refresh_schedule(ls)
+    return _session_response(repo, authed_user_id, session_id, ls)
+
+
+@router.patch("/sessions/{user_id}/{session_id}/schedule", response_model=SessionResponse)
+@limiter.limit("30/minute")
+def update_session_schedule(
+    request: Request, response: Response, user_id: str, session_id: str, req: ScheduleUpdateRequest
+) -> SessionResponse:
+    """Update daily availability, target date, or missed days and replan via OR-Tools CP-SAT."""
+    authed_user_id = _get_authed_user_id(request, user_id)
+    repo = get_default_repository()
+    ls = _load_or_404(repo, authed_user_id, session_id, target_user_id=user_id)
+    ls = replan_session_schedule(
+        ls,
+        daily_minutes=req.daily_minutes,
+        target_date=req.target_date,
+        clear_target_date=req.clear_target_date,
+        missed_days=req.missed_days,
+        add_missed_day=req.add_missed_day,
+        start_date=req.start_date,
+    )
+    repo.save(authed_user_id, session_id, ls)
+    return _session_response(repo, authed_user_id, session_id, ls)
 
 
 @router.post("/sessions/{user_id}/{session_id}/lessons/{node_id}", response_model=SessionResponse)
 @limiter.limit("30/minute")
-def open_node_lesson(request: Request, user_id: str, session_id: str, node_id: str) -> SessionResponse:
+def open_node_lesson(
+    request: Request, response: Response, user_id: str, session_id: str, node_id: str
+) -> SessionResponse:
     authed_user_id = _get_authed_user_id(request, user_id)
     repo = get_default_repository()
     ls = _load_or_404(repo, authed_user_id, session_id, target_user_id=user_id)
     try:
-        gateway.hydrate_session(repo, user_id, ls)
-        with gateway.repair_context(repo, user_id, session_id):
-            ls = open_lesson(ls, node_id, user_id=user_id)
+        gateway.hydrate_session(repo, authed_user_id, ls)
+        with gateway.repair_context(repo, authed_user_id, session_id):
+            ls = open_lesson(ls, node_id, user_id=authed_user_id)
     except LockedNodeError as e:
         # Server-side gate: a locked node cannot be opened even by a hand-crafted request.
-        gateway.synchronize_session(repo, user_id, session_id, ls)
-        repo.save(user_id, session_id, ls)  # preserve any recovered remediation before returning the lock
+        gateway.synchronize_session(repo, authed_user_id, session_id, ls)
+        repo.save(authed_user_id, session_id, ls)  # preserve any recovered remediation before returning the lock
         raise HTTPException(status_code=409, detail={"error": "locked", "pending": e.pending})
+    except (StorageUnavailableError, SessionConflictError):
+        raise
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         # Lesson compose is LLM-backed (content + exercise) — transient failure ⇒ 503, not 500.
         # Record the failed attempt (a funnel/content signal) and persist before surfacing the 503.
         record_event(ls, STAGES.COMPOSE_FAILURE, node_id=node_id, error=type(e).__name__, user_id=authed_user_id)
-        gateway.synchronize_session(repo, user_id, session_id, ls)
-        repo.save(user_id, session_id, ls)
+        gateway.synchronize_session(repo, authed_user_id, session_id, ls)
+        repo.save(authed_user_id, session_id, ls)
         raise _service_unavailable("open_lesson", e)
-    gateway.synchronize_session(repo, user_id, session_id, ls)
-    repo.save(user_id, session_id, ls)
-    return SessionResponse(session_id=session_id, learning_session=ls)
+    gateway.synchronize_session(repo, authed_user_id, session_id, ls)
+    try:
+        repo.save(authed_user_id, session_id, ls)
+    except SessionConflictError:
+        latest = repo.get(authed_user_id, session_id)
+        if latest is None:
+            raise HTTPException(status_code=404, detail="Session not found")
+        from services.completion import incomplete_prereq_labels, locked_node_ids
+        if node_id not in {n["id"] for n in latest.get("skill_graph", {}).get("nodes", [])}:
+            raise HTTPException(status_code=400, detail="This skill is not on the roadmap.")
+        if node_id in locked_node_ids(latest["skill_graph"], latest["node_state"]):
+            pending = incomplete_prereq_labels(latest["skill_graph"], latest["node_state"], node_id)
+            raise HTTPException(status_code=409, detail={"error": "locked", "pending": pending})
+        latest.setdefault("lessons", {})
+        if node_id not in latest["lessons"] and node_id in ls.get("lessons", {}):
+            latest["lessons"][node_id] = ls["lessons"][node_id]
+            lesson_usage = ls["lessons"][node_id].get("usage") or {}
+            usage = latest.setdefault("usage", {"composes": 0, "cache_hits": 0, "tokens_in": 0, "tokens_out": 0, "est_cost_usd": 0.0})
+            usage["composes"] = usage.get("composes", 0) + 1
+            usage["tokens_in"] = usage.get("tokens_in", 0) + lesson_usage.get("tokens_in", 0)
+            usage["tokens_out"] = usage.get("tokens_out", 0) + lesson_usage.get("tokens_out", 0)
+            usage["est_cost_usd"] = round(usage.get("est_cost_usd", 0.0) + lesson_usage.get("est_cost_usd", 0.0), 6)
+        latest["selected_node"] = node_id
+        for evt in reversed(ls.get("events", [])):
+            if evt.get("stage") == STAGES.LESSON_OPENED and evt.get("node_id") == node_id:
+                latest.setdefault("events", []).append(evt)
+                break
+        repo.save(authed_user_id, session_id, latest)
+        ls = latest
+    return _session_response(repo, authed_user_id, session_id, ls)
 
 
 @router.post("/users/{user_id}/knowledge", response_model=IngestResponse)
 @limiter.limit("10/minute")
-async def ingest_material(request: Request, user_id: str, file: UploadFile = File(...)) -> IngestResponse:
+async def ingest_material(
+    request: Request, response: Response, user_id: str, file: UploadFile = File(...)
+) -> IngestResponse:
     """Ingest a user's PDF into their personal RAG store; scoped to authenticated user."""
     authed_user_id = _get_authed_user_id(request, user_id)
     if user_id != authed_user_id:
@@ -336,13 +401,17 @@ async def ingest_material(request: Request, user_id: str, file: UploadFile = Fil
 
 
 @router.post('/sessions/{user_id}/{session_id}/lessons/{node_id}/practice', response_model=SessionResponse)
-def new_lesson_practice(request: Request, user_id: str, session_id: str, node_id: str, req: NewPracticeRequest):
+@limiter.limit("10/minute")
+def new_lesson_practice(
+    request: Request, response: Response, user_id: str, session_id: str, node_id: str, req: NewPracticeRequest
+):
     authed_user_id = _get_authed_user_id(request, user_id)
     if user_id != authed_user_id:
         raise HTTPException(403, "Forbidden: Cannot access another user's practice")
     from services.practice_tasks import replace_task, PracticeUnavailableError
+    repo = get_default_repository()
     try:
-        ls = replace_task(get_default_repository(), user_id, session_id, node_id, req.exercise_revision, req.request_id)
+        ls = replace_task(repo, authed_user_id, session_id, node_id, req.exercise_revision, req.request_id)
     except KeyError:
         raise HTTPException(404, 'Session not found')
     except LockedNodeError as error:
@@ -355,25 +424,29 @@ def new_lesson_practice(request: Request, user_id: str, session_id: str, node_id
         raise HTTPException(400, str(error))
     except Exception as error:
         raise _service_unavailable('new_practice', error)
-    return SessionResponse(session_id=session_id, learning_session=ls)
+    return _session_response(repo, authed_user_id, session_id, ls)
 
 
 @router.post("/sessions/{user_id}/{session_id}/assessment", response_model=SessionResponse)
 @limiter.limit("15/minute")
 def grade_session_assessment(
-    request: Request, user_id: str, session_id: str, req: AssessmentAnswersRequest
+    request: Request, response: Response, user_id: str, session_id: str, req: AssessmentAnswersRequest
 ) -> SessionResponse:
     authed_user_id = _get_authed_user_id(request, user_id)
     repo = get_default_repository()
     ls = _load_or_404(repo, authed_user_id, session_id, target_user_id=user_id)
     try:
         ls = grade_assessment(ls, req.answers, action=req.action, quiz_revision=req.quiz_revision)
+    except (StorageUnavailableError, SessionConflictError):
+        raise
+    except StaleExerciseError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise _service_unavailable("grade_assessment", e)
     repo.save(authed_user_id, session_id, ls)
-    return SessionResponse(session_id=session_id, learning_session=ls)
+    return _session_response(repo, authed_user_id, session_id, ls)
 
 
 def _sse(payload: dict) -> str:
@@ -435,7 +508,7 @@ async def chat(request: Request, user_id: str, session_id: str, req: ChatRequest
 @router.post("/sessions/{user_id}/{session_id}/grade", response_model=SessionResponse)
 @limiter.limit("15/minute")
 def grade_node(
-    request: Request, user_id: str, session_id: str, node_id: str, req: GradeRequest
+    request: Request, response: Response, user_id: str, session_id: str, node_id: str, req: GradeRequest
 ) -> SessionResponse:
     authed_user_id = _get_authed_user_id(request, user_id)
     repo = get_default_repository()
@@ -446,8 +519,10 @@ def grade_node(
     new_node_ids: list[str] = []
     result: dict | None = None
     try:
-        ls, new_node_ids, result = gateway.grade_lesson(repo, user_id, session_id, node_id,
+        ls, new_node_ids, result = gateway.grade_lesson(repo, authed_user_id, session_id, node_id,
             req.solution, req.exercise_revision, req.attempt_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Session not found")
     except LockedNodeError as e:
         raise HTTPException(status_code=409, detail={"error": "locked", "pending": e.pending})
     except StaleExerciseError as e:
@@ -459,9 +534,11 @@ def grade_node(
     except Exception as e:
         # Grading itself is deterministic, but adaptation/regeneration is LLM-backed — guard anyway.
         raise _service_unavailable("grade", e)
-    return SessionResponse(
-        session_id=session_id,
-        learning_session=ls,
+    return _session_response(
+        repo,
+        authed_user_id,
+        session_id,
+        ls,
         new_node_ids=new_node_ids,
         grade_result=result,
     )
@@ -498,13 +575,21 @@ def _run_context(repo, user, sid=None, node=None, exercise_id=None):
 
 
 @router.post("/sessions/{user_id}/{session_id}/run")
-def run_lesson(request: Request, user_id: str, session_id: str, node_id: str, req: RunRequest):
+@limiter.limit("30/minute")
+def run_lesson(
+    request: Request, response: Response, user_id: str, session_id: str, node_id: str, req: RunRequest
+):
     authed_user_id = _get_authed_user_id(request, user_id)
     if user_id != authed_user_id:
         raise HTTPException(403, "Forbidden: Cannot access another user's practice")
     repo = get_default_repository()
-    exercise, context = _run_context(repo, user_id, session_id, node_id)
-    return practice_runs.run(repo, user_id, exercise, req.solution, req.exercise_revision, req.run_id, context, req.stdin)
+    exercise, context = _run_context(repo, authed_user_id, session_id, node_id)
+    try:
+        return practice_runs.run(
+            repo, authed_user_id, exercise, req.solution, req.exercise_revision, req.run_id, context, req.stdin
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
 
 @router.delete("/sessions/{user_id}/{session_id}/run/{run_id}")
@@ -513,19 +598,27 @@ def cancel_lesson_run(request: Request, user_id: str, session_id: str, run_id: s
     if user_id != authed_user_id:
         raise HTTPException(403, "Forbidden: Cannot access another user's practice")
     try:
-        return practice_runs.cancel(get_default_repository(), user_id, run_id, {"session_id": session_id, "node_id": node_id})
+        return practice_runs.cancel(get_default_repository(), authed_user_id, run_id, {"session_id": session_id, "node_id": node_id})
     except KeyError:
         raise HTTPException(404, "Run not found")
 
 
 @router.post("/exercises/{user_id}/{exercise_id}/run")
-def run_standalone(request: Request, user_id: str, exercise_id: str, req: RunRequest):
+@limiter.limit("30/minute")
+def run_standalone(
+    request: Request, response: Response, user_id: str, exercise_id: str, req: RunRequest
+):
     authed_user_id = _get_authed_user_id(request, user_id)
     if user_id != authed_user_id:
         raise HTTPException(403, "Forbidden: Cannot access another user's practice")
     repo = get_default_repository()
-    exercise, context = _run_context(repo, user_id, exercise_id=exercise_id)
-    return practice_runs.run(repo, user_id, exercise, req.solution, req.exercise_revision, req.run_id, context, req.stdin)
+    exercise, context = _run_context(repo, authed_user_id, exercise_id=exercise_id)
+    try:
+        return practice_runs.run(
+            repo, authed_user_id, exercise, req.solution, req.exercise_revision, req.run_id, context, req.stdin
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
 
 @router.delete("/exercises/{user_id}/{exercise_id}/run/{run_id}")
@@ -534,7 +627,7 @@ def cancel_standalone_run(request: Request, user_id: str, exercise_id: str, run_
     if user_id != authed_user_id:
         raise HTTPException(403, "Forbidden: Cannot access another user's practice")
     try:
-        return practice_runs.cancel(get_default_repository(), user_id, run_id, {"exercise_id": exercise_id})
+        return practice_runs.cancel(get_default_repository(), authed_user_id, run_id, {"exercise_id": exercise_id})
     except KeyError:
         raise HTTPException(404, "Run not found")
 
@@ -544,30 +637,35 @@ def get_exercise(request: Request, user_id: str, exercise_id: str):
     authed_user_id = _get_authed_user_id(request, user_id)
     if user_id != authed_user_id:
         raise HTTPException(403, "Forbidden: Cannot access another user's practice")
-    result = gateway.get_standalone(get_default_repository(), user_id, exercise_id)
+    result = gateway.get_standalone(get_default_repository(), authed_user_id, exercise_id)
     if result is None:
         raise HTTPException(404, "Exercise not found")
     return result
 
 
 @router.post("/exercises/{user_id}/{exercise_id}/grade")
-def grade_exercise(request: Request, user_id: str, exercise_id: str, req: GradeRequest):
+@limiter.limit("15/minute")
+def grade_exercise(
+    request: Request, response: Response, user_id: str, exercise_id: str, req: GradeRequest
+):
     authed_user_id = _get_authed_user_id(request, user_id)
     if user_id != authed_user_id:
         raise HTTPException(403, "Forbidden: Cannot access another user's practice")
     repo = get_default_repository()
-    row = GradingStore(repo).get(user_id, "exercise:" + exercise_id)
+    row = GradingStore(repo).get(authed_user_id, "exercise:" + exercise_id)
     if not row:
         raise HTTPException(404, "Exercise not found")
     if req.attempt_id is None:
         req.attempt_id = "legacy-" + gateway.digest({"exercise": exercise_id,
             "revision": req.exercise_revision, "solution": req.solution})
     try:
-        attempt, _ = gateway.accept_and_evaluate(repo, user_id, row["exercise"], req.solution,
+        attempt, _ = gateway.accept_and_evaluate(repo, authed_user_id, row["exercise"], req.solution,
             req.exercise_revision, req.attempt_id, context={"standalone": True})
+    except StaleExerciseError as exc:
+        raise HTTPException(409, str(exc))
     except ValueError as exc:
         raise HTTPException(400, str(exc))
-    exercise = gateway.get_standalone(repo, user_id, exercise_id)
+    exercise = gateway.get_standalone(repo, authed_user_id, exercise_id)
     exercise["grade_result"] = public_result({**(attempt.get("result") or gateway.outcome("pending", "Assessment is pending.")),
         "attempt_id": req.attempt_id, "applied": False})
     return exercise
@@ -578,7 +676,7 @@ def get_attempt(request: Request, user_id: str, attempt_id: str):
     authed_user_id = _get_authed_user_id(request, user_id)
     if user_id != authed_user_id:
         raise HTTPException(403, "Forbidden: Cannot access another user's practice")
-    attempt = GradingStore(get_default_repository()).get(user_id, "attempt:" + attempt_id)
+    attempt = GradingStore(get_default_repository()).get(authed_user_id, "attempt:" + attempt_id)
     if attempt is None:
         raise HTTPException(404, "Attempt not found")
     return public_result({**(attempt.get("result") or gateway.outcome("pending", "Assessment is pending.")),
@@ -590,13 +688,14 @@ def apply_attempt(request: Request, user_id: str, session_id: str, attempt_id: s
     authed_user_id = _get_authed_user_id(request, user_id)
     if user_id != authed_user_id:
         raise HTTPException(403, "Forbidden: Cannot access another user's practice")
+    repo = get_default_repository()
     try:
-        ls, added, result = gateway.reconcile_lesson(get_default_repository(), user_id, session_id, node_id, attempt_id)
+        ls, added, result = gateway.reconcile_lesson(repo, authed_user_id, session_id, node_id, attempt_id)
     except KeyError:
         raise HTTPException(404, "Attempt or session not found")
     except ValueError as exc:
         raise HTTPException(400, str(exc))
-    return SessionResponse(session_id=session_id, learning_session=ls, new_node_ids=added, grade_result=result)
+    return _session_response(repo, authed_user_id, session_id, ls, new_node_ids=added, grade_result=result)
 
 
 @router.post("/sessions/{user_id}/{session_id}/lessons/{node_id}/flag", response_model=SessionResponse)
@@ -608,7 +707,7 @@ def flag_lesson(
     ls = _load_or_404(repo, authed_user_id, session_id, target_user_id=user_id)
     record_event(ls, STAGES.CONTENT_FLAGGED, node_id=node_id, reason=req.reason, user_id=authed_user_id)
     repo.save(authed_user_id, session_id, ls)
-    return SessionResponse(session_id=session_id, learning_session=ls)
+    return _session_response(repo, authed_user_id, session_id, ls)
 
 
 @router.get("/admin/funnel")

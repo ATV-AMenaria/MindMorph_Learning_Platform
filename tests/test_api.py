@@ -308,3 +308,229 @@ def test_admin_funnel_aggregates(client, monkeypatch):
     assert out["completed"] == 1
     assert out["content_flags_total"] == 1
     assert out["sessions_reaching_stage"]["session_created"] == 2
+
+
+def test_attempt_history_preserved_across_session_mutations(monkeypatch):
+    """Non-eligible outcomes (e.g. feedback_only) must stay hydrated in lessons[node].exercise
+    across grade, flag, assessment, open_lesson, new_practice, and apply_attempt without reload."""
+    from persistence.grading_store import GradingStore
+
+    ls = {
+        "skill_graph": {
+            "summary": "Business Strategy",
+            "nodes": [
+                {"id": "a", "label": "Market Sizing", "description": "TAM/SAM/SOM", "level": "foundational"},
+                {"id": "b", "label": "Pricing", "description": "Unit economics", "level": "foundational"},
+            ],
+            "edges": [],
+        },
+        "node_state": {
+            "a": {"status": "available", "best_score": 0, "attempts": 0, "weaknesses": [], "last_feedback": None},
+            "b": {"status": "available", "best_score": 0, "attempts": 0, "weaknesses": [], "last_feedback": None},
+        },
+        "lessons": {
+            "a": {
+                "content": "Lesson A",
+                "exercise": {
+                    "id": "ex_a",
+                    "revision": "rev_a1",
+                    "format": "case_study",
+                    "statement": "Analyze TAM.",
+                    "grading_artifact": {
+                        "method": "rubric",
+                        "rubric": [{"criterion_id": "c1", "criterion": "Clarity", "weight": 100}],
+                    },
+                },
+            },
+            "b": {
+                "content": "Lesson B",
+                "exercise": {
+                    "id": "ex_b",
+                    "revision": "rev_b1",
+                    "format": "case_study",
+                    "statement": "Analyze pricing.",
+                    "grading_artifact": {
+                        "method": "rubric",
+                        "rubric": [{"criterion_id": "c1", "criterion": "Margin", "weight": 100}],
+                    },
+                },
+            },
+        },
+        "assessment": {
+            "revision": "q1",
+            "status": "pending",
+            "submitted": False,
+            "quiz": {"questions": [{"id": "q1", "node_id": "a", "question": "Q?", "options": ["x", "y"], "correct_index": 0}]},
+        },
+        "selected_node": "a",
+        "format_type": "B",
+        "events": [],
+    }
+
+    routes.gateway.synchronize_session(_memory_singleton, "u1", "s_hist", ls)
+    _memory_singleton.save("u1", "s_hist", ls, title="Strategy")
+
+    monkeypatch.setattr(
+        routes.gateway,
+        "_evaluate",
+        lambda *args: {
+            "status": "feedback_only",
+            "method": "rubric",
+            "score": None,
+            "mastery_eligible": False,
+            "eligible": False,
+            "feedback": "Good structure; add quantitative assumptions.",
+        },
+    )
+    def _fake_open_lesson(cur, nid, user_id=None):
+        cur["selected_node"] = nid
+        return cur
+
+    monkeypatch.setattr(routes, "open_lesson", _fake_open_lesson)
+    monkeypatch.setattr(
+        "services.learning_service.new_practice",
+        lambda cur, nid, uid, **kw: {
+            "id": "ex_b2",
+            "revision": "rev_b2",
+            "format": "case_study",
+            "statement": "New pricing case.",
+            "grading_artifact": {
+                "method": "rubric",
+                "rubric": [{"criterion_id": "c1", "criterion": "Margin", "weight": 100}],
+            },
+        },
+    )
+
+    client = TestClient(app)
+
+    # 1. Grade node 'a' -> non-eligible feedback_only result hydrated immediately
+    g = client.post(
+        "/sessions/u1/s_hist/grade",
+        params={"node_id": "a"},
+        json={"solution": "TAM is $1B based on...", "exercise_revision": "rev_a1", "attempt_id": "att_1"},
+    )
+    assert g.status_code == 200
+    ex_a = g.json()["learning_session"]["lessons"]["a"]["exercise"]
+    assert ex_a["last_result"]["status"] == "feedback_only"
+    assert len(ex_a["history"]) == 1
+
+    # Persisted session blob remains free of transient history fields
+    stored = _memory_singleton.get("u1", "s_hist")
+    assert "last_result" not in stored["lessons"]["a"]["exercise"]
+
+    # 2. flag_lesson preserves hydrated history
+    f = client.post("/sessions/u1/s_hist/lessons/a/flag", json={"reason": "needs examples"})
+    assert f.status_code == 200
+    assert f.json()["learning_session"]["lessons"]["a"]["exercise"]["last_result"]["attempt_id"] == "att_1"
+
+    # 3. grade_session_assessment preserves hydrated history
+    a = client.post("/sessions/u1/s_hist/assessment", json={"action": "skip", "quiz_revision": "q1"})
+    assert a.status_code == 200
+    assert a.json()["learning_session"]["lessons"]["a"]["exercise"]["last_result"]["attempt_id"] == "att_1"
+
+    # 4. open_node_lesson preserves hydrated history
+    o = client.post("/sessions/u1/s_hist/lessons/a")
+    assert o.status_code == 200
+    assert o.json()["learning_session"]["lessons"]["a"]["exercise"]["last_result"]["attempt_id"] == "att_1"
+
+    # 5. new_lesson_practice on 'b' preserves 'a' history
+    p = client.post(
+        "/sessions/u1/s_hist/lessons/b/practice",
+        json={"exercise_revision": "rev_b1", "request_id": "prac_1"},
+    )
+    assert p.status_code == 200
+    assert p.json()["learning_session"]["lessons"]["a"]["exercise"]["last_result"]["attempt_id"] == "att_1"
+
+    # 6. apply_attempt preserves hydrated history
+    GradingStore(_memory_singleton).put_once(
+        "u1",
+        "attempt:att_2",
+        "attempt",
+        {
+            "attempt_id": "att_2",
+            "binding": "b",
+            "exercise_id": "ex_a",
+            "revision": "rev_a1",
+            "package_hash": stored["lessons"]["a"]["exercise"]["package_id"],
+            "submission": "Revised TAM",
+            "context": {"session_id": "s_hist", "node_id": "a"},
+            "state": "completed",
+            "applied": False,
+            "created_at": "2099-01-01T00:00:00+00:00",
+            "result": {
+                "status": "feedback_only",
+                "method": "rubric",
+                "score": None,
+                "mastery_eligible": False,
+                "eligible": False,
+                "feedback": "Stronger quantitative support.",
+            },
+        },
+    )
+    ap = client.post("/sessions/u1/s_hist/attempts/att_2/apply", params={"node_id": "a"})
+    assert ap.status_code == 200
+    ex_a_after = ap.json()["learning_session"]["lessons"]["a"]["exercise"]
+    assert ex_a_after["last_result"]["attempt_id"] == "att_2"
+    assert len(ex_a_after["history"]) == 2
+
+
+def test_stale_assessment_revision_returns_409(client):
+    _memory_singleton._store.clear()
+    _memory_singleton.save(
+        "u1",
+        "s_stale_q",
+        {
+            "skill_graph": {"nodes": [{"id": "a", "label": "A", "description": ""}], "edges": []},
+            "node_state": {"a": {"status": "available", "best_score": 0, "attempts": 0, "weaknesses": [], "last_feedback": None}},
+            "lessons": {},
+            "events": [],
+            "assessment": {
+                "revision": "q_current",
+                "status": "pending",
+                "submitted": False,
+                "quiz": {"questions": [{"id": "q1", "node_id": "a", "question": "Q?", "options": ["1", "2"], "correct_index": 0}]},
+            },
+        },
+    )
+    resp = client.post("/sessions/u1/s_stale_q/assessment", json={"action": "skip", "quiz_revision": "q_old"})
+    assert resp.status_code == 409
+
+
+def test_open_lesson_merges_when_schedule_updates_concurrently(monkeypatch):
+    from services.learning_service import open_lesson as real_open_lesson, replan_session_schedule
+
+    repo = routes.get_default_repository()
+    repo.save(
+        "u1",
+        "s_conc",
+        {
+            "skill_graph": {"nodes": [{"id": "a", "label": "A", "description": ""}], "edges": []},
+            "node_state": {"a": {"status": "available", "best_score": 0, "attempts": 0, "weaknesses": [], "last_feedback": None}},
+            "lessons": {},
+            "events": [],
+            "schedule_config": {"daily_minutes": 30, "missed_days": []},
+        },
+    )
+
+    def _compose_with_concurrent_schedule_patch(node, fmt, weaknesses, uid=None, **kwargs):
+        latest = repo.get("u1", "s_conc")
+        replan_session_schedule(latest, daily_minutes=60)
+        repo.save("u1", "s_conc", latest)
+        return (
+            {
+                "content": "# A\nLesson body",
+                "exercise_format": "case_study",
+                "exercise_statement": "Explain A.",
+                "grading_artifact": {"rubric": [{"criterion": "Clarity", "weight": 100}]},
+            },
+            {"tokens_in": 10, "tokens_out": 20, "est_cost_usd": 0.001, "unknown": False},
+        )
+
+    monkeypatch.setattr(routes, "open_lesson", real_open_lesson)
+    monkeypatch.setattr("services.learning_service._run_lesson", _compose_with_concurrent_schedule_patch)
+    resp = TestClient(app).post("/sessions/u1/s_conc/lessons/a")
+    assert resp.status_code == 200
+    ls = resp.json()["learning_session"]
+    assert ls["selected_node"] == "a"
+    assert "a" in ls["lessons"]
+    assert ls["schedule_config"]["daily_minutes"] == 60

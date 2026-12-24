@@ -82,7 +82,15 @@ TRANSPORT_RETRIES = 2
 
 
 def _is_parse_failure(exc: Exception) -> bool:
-    return isinstance(exc, PARSE_EXCEPTIONS)
+    if isinstance(exc, PARSE_EXCEPTIONS):
+        return True
+    if _status_code(exc) == 400:
+        body = getattr(exc, "body", None)
+        err_obj = body.get("error") if isinstance(body, dict) else None
+        code = err_obj.get("code") if isinstance(err_obj, dict) else None
+        if code == "json_validate_failed" or "json_validate_failed" in str(exc):
+            return True
+    return False
 
 
 def _is_transport_failure(exc: Exception) -> bool:

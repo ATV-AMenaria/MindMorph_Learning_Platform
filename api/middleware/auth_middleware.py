@@ -4,7 +4,6 @@ Extracts Authorization: Bearer <token>, verifies signature and claims,
 and attaches verified user_id and email to request.state.
 """
 import logging
-from typing import Set
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -14,15 +13,24 @@ from services.security import decode_access_token
 
 logger = logging.getLogger(__name__)
 
-# Routes that do not require JWT authentication
+# Routes that do not require user JWT authentication.
+# /admin/funnel is included because it enforces its own X-Admin-Token check.
 PUBLIC_PREFIXES = (
     "/auth/login",
     "/auth/register",
     "/health",
+    "/ready",
+    "/admin/funnel",
     "/docs",
     "/redoc",
     "/openapi.json",
 )
+
+_PUBLIC_EXACT_PATHS = frozenset({*PUBLIC_PREFIXES, "/docs/oauth2-redirect"})
+
+
+def _is_public_path(path: str) -> bool:
+    return path in _PUBLIC_EXACT_PATHS
 
 
 class JWTAuthenticationMiddleware(BaseHTTPMiddleware):
@@ -31,8 +39,8 @@ class JWTAuthenticationMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         path = request.url.path
 
-        # Always bypass OPTIONS (CORS preflight) and public routes
-        if request.method == "OPTIONS" or any(path.startswith(prefix) for prefix in PUBLIC_PREFIXES):
+        # Always bypass OPTIONS (CORS preflight) and exact public/operator-gated routes
+        if request.method == "OPTIONS" or _is_public_path(path):
             return await call_next(request)
 
         auth_header = request.headers.get("Authorization")

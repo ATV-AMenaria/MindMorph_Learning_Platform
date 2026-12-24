@@ -2,13 +2,14 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { useUser } from "@/lib/useUser";
 import { KnowledgeUpload } from "@/components/KnowledgeUpload";
 import { FollowUpModal } from "@/components/FollowUpModal";
 import { PathSummaryModal } from "@/components/PathSummaryModal";
-import { EvidenceSources, citedText } from "@/components/EvidenceSources";
+import { EvidenceSources } from "@/components/EvidenceSources";
+import { MarkdownContent } from "@/components/MarkdownContent";
 import type { FollowUpQuestion, LearningSession, StartSessionResponse } from "@/lib/types";
 import { newRequestId } from "@/lib/useDraft";
 import type { AuthSession } from "@/lib/auth";
@@ -34,10 +35,23 @@ function LoginGate({ onSignIn }: { onSignIn: (session: AuthSession) => void }) {
   const [error, setError] = useState<string | null>(null);
   async function submit() {
     if (busy) return;
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
+      setError("Enter a valid email address.");
+      return;
+    }
+    if (!password.trim()) {
+      setError("Enter a password.");
+      return;
+    }
+    if (registering && password.length < 8) {
+      setError("Password must be at least 8 characters.");
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      const result = registering ? await api.register(email.trim(), password) : await api.login(email.trim(), password);
+      const result = registering ? await api.register(trimmedEmail, password) : await api.login(trimmedEmail, password);
       onSignIn({ accessToken: result.access_token, userId: result.user_id, email: result.email });
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Sign-in failed. Please try again.");
@@ -65,6 +79,8 @@ function LoginGate({ onSignIn }: { onSignIn: (session: AuthSession) => void }) {
           }}
         >
           <input
+            id="auth-email"
+            name="email"
             type="email"
             required
             autoComplete="email"
@@ -74,7 +90,7 @@ function LoginGate({ onSignIn }: { onSignIn: (session: AuthSession) => void }) {
             aria-label="Email"
             className="accent-ring flex-1 rounded-xl border border-white/10 bg-ink-800 px-4 py-3 text-text-strong placeholder:text-text-muted/60"
           />
-          <input type="password" required minLength={registering ? 8 : 1}
+          <input id="auth-password" name="password" type="password" required minLength={registering ? 8 : 1}
             autoComplete={registering ? "new-password" : "current-password"}
             placeholder={registering ? "Password (at least 8 characters)" : "Password"}
             value={password} onChange={(e) => setPassword(e.target.value)} aria-label="Password"
@@ -112,11 +128,24 @@ function Dashboard({ userId, email, onSignOut }: { userId: string; email: string
   const [showFollowUp, setShowFollowUp] = useState(false);
   const [followUpFailed, setFollowUpFailed] = useState(false);
   const [directResponse, setDirectResponse] = useState<StartSessionResponse | null>(null);
+  const directResponseRef = useRef<HTMLElement>(null);
   // Path summary modal state
   const [showSummary, setShowSummary] = useState(false);
   const [summarySession, setSummarySession] = useState<LearningSession | null>(null);
   const [summarySessionId, setSummarySessionId] = useState<string | null>(null);
-  type PendingCreate = { query: string; answers: Record<string, string>; requestId: string; language: string | null; domain: string };
+  const [dailyMinutes, setDailyMinutes] = useState<number>(30);
+  const [formatType, setFormatType] = useState<"A" | "B" | "C">("B");
+  const [targetDate, setTargetDate] = useState<string>("");
+  type PendingCreate = {
+    query: string;
+    answers: Record<string, string>;
+    requestId: string;
+    language: string | null;
+    domain: string;
+    dailyMinutes: number;
+    formatType: "A" | "B" | "C";
+    targetDate: string;
+  };
   const [pendingCreate, setPendingCreate] = useState<PendingCreate | null>(null);
 
   const sessions = useQuery({
@@ -125,6 +154,17 @@ function Dashboard({ userId, email, onSignOut }: { userId: string; email: string
   });
   const exercises = useQuery({ queryKey: ["exercises", userId], queryFn: () => api.listExercises(userId) });
 
+  useEffect(() => {
+    if (!directResponse) return;
+    const raf = requestAnimationFrame(() => {
+      const el = directResponseRef.current;
+      if (!el) return;
+      const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      el.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "nearest" });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [directResponse]);
+
   async function handleCreate() {
     if (!query.trim() || creating) return;
     setCreating(true);
@@ -132,6 +172,7 @@ function Dashboard({ userId, email, onSignOut }: { userId: string; email: string
     setCreateNotice(null);
     setFollowUpFailed(false);
     setDirectResponse(null);
+    setPendingCreate(null);
     try {
       const followUp = await api.getFollowUp(query);
       setFollowUpQuestions(followUp.questions);
@@ -140,7 +181,7 @@ function Dashboard({ userId, email, onSignOut }: { userId: string; email: string
       setShowFollowUp(followUp.questions.length > 0);
       setCreating(false);
       if (!followUp.questions.length) setFollowUpFailed(true);
-    } catch (err) {
+    } catch {
       setCreating(false);
       setFollowUpFailed(true);
       setDetectedLanguage(null);
@@ -151,7 +192,16 @@ function Dashboard({ userId, email, onSignOut }: { userId: string; email: string
 
   async function handleFollowUpSubmit(answers: Record<string, string>) {
     const requestId = newRequestId();
-    const pending = { query, answers, requestId, language: detectedLanguage, domain: detectedDomain };
+    const pending: PendingCreate = {
+      query,
+      answers,
+      requestId,
+      language: detectedLanguage,
+      domain: detectedDomain,
+      dailyMinutes,
+      formatType,
+      targetDate,
+    };
     setPendingCreate(pending);
     await createWithPreferences(pending);
   }
@@ -163,22 +213,27 @@ function Dashboard({ userId, email, onSignOut }: { userId: string; email: string
     setCreating(true);
     setStageLabel("Starting agents");
     setCreateError(null);
-    
+
     // Extract scope if present, else fallback
     const scope = answers.scope || "foundation";
 
     try {
-      await api.startSessionStream(userId, pending.query, "B", {
+      await api.startSessionStream(userId, pending.query, pending.formatType, {
         preferences: answers,
         primary_language: answers.language || answers.primary_language || pending.language,
         scope: scope,
         domain: pending.domain,
         request_id: pending.requestId,
+        daily_minutes: pending.dailyMinutes,
+        target_date: pending.targetDate || null,
         onStage: (_stage, label) => setStageLabel(label),
         onDone: (res) => {
           setCreating(false);
           setStageLabel(null);
           qc.invalidateQueries({ queryKey: ["sessions", userId] });
+          if (res.exercise || res.route === "EXERCISE") {
+            qc.invalidateQueries({ queryKey: ["exercises", userId] });
+          }
           if (res.session_id && res.learning_session) {
             setPendingCreate(null);
             // Show summary card instead of immediately navigating
@@ -192,7 +247,7 @@ function Dashboard({ userId, email, onSignOut }: { userId: string; email: string
           } else {
             setPendingCreate(null);
             setDirectResponse(res);
-            setCreateNotice("Your answer is ready below.");
+            setCreateNotice(res.exercise?.id ? "Your exercise is ready below." : "Your answer is ready below.");
           }
         },
         onError: (msg) => {
@@ -219,9 +274,12 @@ function Dashboard({ userId, email, onSignOut }: { userId: string; email: string
 
   return (
     <Shell>
-      <header className="flex items-center justify-between">
+      <header className="flex flex-wrap items-center justify-between gap-3">
         <p className="eyebrow">MindMorph</p>
-        <button onClick={onSignOut} className="text-sm text-text-muted hover:text-text">
+        <button
+          onClick={onSignOut}
+          className="accent-ring max-w-full truncate rounded px-2 py-1 text-sm text-text-muted hover:text-text"
+        >
           {email} · sign out
         </button>
       </header>
@@ -258,6 +316,55 @@ function Dashboard({ userId, email, onSignOut }: { userId: string; email: string
             {creating ? "Building…" : "Generate"}
           </button>
         </form>
+        <div className="mt-3 flex flex-wrap items-center gap-4 text-xs text-text-muted">
+          <label className="flex items-center gap-2">
+            <span>Daily pace</span>
+            <select
+              aria-label="Daily study minutes"
+              value={dailyMinutes}
+              onChange={(e) => setDailyMinutes(Number(e.target.value))}
+              className="accent-ring rounded-lg border border-white/10 bg-ink-850 px-2.5 py-1.5 text-text-strong"
+            >
+              <option value={20}>20 min / day</option>
+              <option value={30}>30 min / day</option>
+              <option value={45}>45 min / day</option>
+              <option value={60}>60 min / day</option>
+              <option value={90}>90 min / day</option>
+            </select>
+          </label>
+          <label className="flex items-center gap-2">
+            <span>Lesson depth</span>
+            <select
+              aria-label="Lesson depth"
+              value={formatType}
+              onChange={(e) => setFormatType(e.target.value as "A" | "B" | "C")}
+              className="accent-ring rounded-lg border border-white/10 bg-ink-850 px-2.5 py-1.5 text-text-strong"
+            >
+              <option value="A">5-min Boost</option>
+              <option value="B">20-min Builder</option>
+              <option value="C">2-hour Sprint</option>
+            </select>
+          </label>
+          <label className="flex items-center gap-2">
+            <span>Target date (optional)</span>
+            <input
+              type="date"
+              aria-label="Target completion date"
+              value={targetDate}
+              onChange={(e) => setTargetDate(e.target.value)}
+              className="accent-ring rounded-lg border border-white/10 bg-ink-850 px-2.5 py-1.5 text-text-strong"
+            />
+          </label>
+          {targetDate && (
+            <button
+              type="button"
+              onClick={() => setTargetDate("")}
+              className="accent-ring rounded border border-white/10 px-2 py-1 text-text-muted hover:text-text"
+            >
+              Clear date
+            </button>
+          )}
+        </div>
         {createError && (
           <p role="alert" className="mt-3 text-sm" style={{ color: "var(--color-review)" }}>
             {createError}
@@ -266,12 +373,38 @@ function Dashboard({ userId, email, onSignOut }: { userId: string; email: string
         {createError && pendingCreate && <button type="button" className="accent-ring mt-3 rounded-lg border px-4 py-2" disabled={creating} onClick={() => void createWithPreferences(pendingCreate)}>Retry with the same choices</button>}
         {followUpFailed && !creating && <button type="button" className="accent-ring mt-3 rounded-lg border px-4 py-2" onClick={() => void handleFollowUpSubmit({})}>Continue without questions</button>}
         {createNotice && (
-          <div role="status" className="mt-3">
-            <p className="eyebrow mb-1">Answered directly</p>
+          <div role="status" className="mt-4">
+            <p className="eyebrow mb-1">{directResponse?.exercise?.id ? "Exercise ready" : "Answered directly"}</p>
             <p className="text-sm text-text-muted">{createNotice}</p>
           </div>
         )}
-        {directResponse && <section className="mt-4 whitespace-pre-wrap" aria-label="Direct answer">{citedText(directResponse.final_content || directResponse.exercise?.statement || "No answer was generated. Please try again.", directResponse.grounding)}<EvidenceSources evidence={directResponse.grounding} /></section>}
+        {directResponse && (
+          <section
+            ref={directResponseRef}
+            className="mt-4 rounded-2xl border border-white/10 bg-ink-850/60 p-5 md:p-6"
+            aria-label="Direct answer"
+          >
+            <MarkdownContent
+              content={
+                directResponse.final_content ||
+                directResponse.exercise?.statement ||
+                "No answer was generated. Please try again."
+              }
+              grounding={directResponse.grounding}
+            />
+            <EvidenceSources evidence={directResponse.grounding} />
+            {directResponse.exercise?.id && (
+              <button
+                type="button"
+                onClick={() => router.push(`/exercise/${encodeURIComponent(directResponse.exercise!.id!)}`)}
+                className="accent-ring mt-4 inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-medium text-ink-900 transition-transform hover:-translate-y-0.5"
+                style={{ background: "var(--color-gold)" }}
+              >
+                Solve exercise →
+              </button>
+            )}
+          </section>
+        )}
         {creating && (
           <p className="mt-3 flex items-center gap-2 text-sm text-text-muted">
             <span
@@ -306,10 +439,33 @@ function Dashboard({ userId, email, onSignOut }: { userId: string; email: string
       <section className="mt-10">
         <h2 className="text-sm uppercase tracking-wider text-text-muted">Saved exercises</h2>
         {exercises.isError && <p role="alert" className="mt-3 text-sm">Could not load saved exercises. <button className="underline" onClick={() => void exercises.refetch()}>Retry</button></p>}
-        <div className="mt-4 grid gap-3">{exercises.data?.map((exercise) => <button key={exercise.id} type="button" onClick={() => router.push(`/exercise/${encodeURIComponent(exercise.id!)}`)} className="surface accent-ring flex items-center justify-between p-5 text-left"><span className="font-medium text-text-strong">{exercise.statement?.split("\n")[0]?.slice(0,100) || "Saved exercise"}</span><span className="text-sm text-text-muted">Resume →</span></button>)}</div>
+        <div className="mt-4 grid gap-3">
+          {exercises.isLoading && <p className="text-text-muted">Loading…</p>}
+          {exercises.data?.length === 0 && (
+            <p className="text-text-muted">No saved exercises yet.</p>
+          )}
+          {exercises.data?.map((exercise) => (
+            <button
+              key={exercise.id}
+              type="button"
+              onClick={() => router.push(`/exercise/${encodeURIComponent(exercise.id!)}`)}
+              className="surface accent-ring group flex items-center justify-between gap-3 p-5 text-left transition-transform hover:-translate-y-0.5"
+            >
+              <span className="min-w-0 truncate font-medium text-text-strong">
+                {exercise.statement
+                  ?.split("\n")
+                  .find((line) => line.trim())
+                  ?.replace(/^#+\s*/, "")
+                  .trim()
+                  .slice(0, 100) || "Saved exercise"}
+              </span>
+              <span className="shrink-0 text-sm text-text-muted group-hover:text-gold">Resume →</span>
+            </button>
+          ))}
+        </div>
       </section>
 
-      {sessions.isError && <p role="alert">Could not load saved paths. <button onClick={() => void sessions.refetch()}>Retry saved paths</button></p>}
+      {sessions.isError && <p role="alert" className="mt-6 text-sm">Could not load saved paths. <button className="underline" onClick={() => void sessions.refetch()}>Retry saved paths</button></p>}
       <section className="mt-10">
         <h2 className="text-sm uppercase tracking-wider text-text-muted">Your paths</h2>
         <div className="mt-4 grid gap-3">
@@ -321,10 +477,10 @@ function Dashboard({ userId, email, onSignOut }: { userId: string; email: string
             <button
               key={s.session_id}
               onClick={() => router.push(`/session/${s.session_id}`)}
-              className="surface accent-ring group flex items-center justify-between p-5 text-left transition-transform hover:-translate-y-0.5"
+              className="surface accent-ring group flex items-center justify-between gap-3 p-5 text-left transition-transform hover:-translate-y-0.5"
             >
-              <span className="font-medium text-text-strong">{s.title || "Untitled path"}</span>
-              <span className="text-sm text-text-muted group-hover:text-gold">Resume →</span>
+              <span className="min-w-0 truncate font-medium text-text-strong">{s.title || "Untitled path"}</span>
+              <span className="shrink-0 text-sm text-text-muted group-hover:text-gold">Resume →</span>
             </button>
           ))}
         </div>

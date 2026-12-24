@@ -93,7 +93,7 @@ class GradingArtifact(BaseModel):
 
     @model_validator(mode="after")
     def rubric_bounds(self):
-        if self.format == "case_study" or self.method == "rubric":
+        if self.method == "rubric" or (self.format == "case_study" and self.method != "structured"):
             self.method = "rubric"
             if not self.rubric or sum(c.weight for c in self.rubric) != 100:
                 raise ValueError("Rubric maxima must sum to exactly 100")

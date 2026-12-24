@@ -10,6 +10,7 @@ OrchestratorAgent can seamlessly fall back to the LLM-backed routing logic.
 """
 import logging
 import os
+import threading
 from typing import Optional
 
 logger = logging.getLogger(__name__)
@@ -17,40 +18,48 @@ logger = logging.getLogger(__name__)
 VALID_ROUTES = ("SCOUT", "CONTENT", "EXERCISE")
 _laya_classifier = None
 _laya_initialized = False
+_laya_lock = threading.Lock()
 
 
 def is_laya_enabled() -> bool:
     """Check if Laya router is enabled via environment variable (default: enabled)."""
-    return os.getenv("MINDMORPH_USE_LAYA", "1").strip().lower() not in ("0", "false", "no")
+    raw = os.getenv("MINDMORPH_USE_LAYA", "1").strip().lower()
+    if not raw:
+        return True
+    return raw not in ("0", "false", "no", "off")
 
 
 def get_laya_classifier():
     """Lazy-load the Laya local classifier. Cached after first load."""
     global _laya_classifier, _laya_initialized
+    if not is_laya_enabled():
+        logger.info("Laya local router disabled via MINDMORPH_USE_LAYA")
+        return None
     if _laya_initialized:
         return _laya_classifier
 
-    _laya_initialized = True
-    if not is_laya_enabled():
-        logger.info("Laya local router disabled via MINDMORPH_USE_LAYA=0")
-        return None
+    with _laya_lock:
+        if _laya_initialized:
+            return _laya_classifier
+        try:
+            from laya import LayaClassifier
 
-    try:
-        from laya import LayaClassifier
-
-        model_name = os.getenv("MINDMORPH_LAYA_MODEL", "convaiinnovations/laya")
-        logger.info("Initializing local Laya model (%s)...", model_name)
-        _laya_classifier = LayaClassifier.from_pretrained(model_name)
-        logger.info("Local Laya model loaded successfully.")
-    except ImportError:
-        logger.info(
-            "Laya package is not installed (run 'pip install laya' to enable sub-40ms local routing). "
-            "Orchestrator will use LLM fallback."
-        )
-        _laya_classifier = None
-    except Exception as e:
-        logger.warning("Could not load local Laya model (%s). Orchestrator will use LLM fallback.", e)
-        _laya_classifier = None
+            model_name = os.getenv("MINDMORPH_LAYA_MODEL", "convaiinnovations/laya")
+            logger.info("Initializing local Laya model (%s)...", model_name)
+            _laya_classifier = LayaClassifier.from_pretrained(model_name)
+            logger.info("Local Laya model loaded successfully.")
+        except ImportError:
+            logger.info(
+                "Laya package is not installed (run 'pip install laya' to enable sub-40ms local routing). "
+                "Orchestrator will use LLM fallback."
+            )
+            _laya_classifier = None
+        except Exception as e:
+            logger.warning("Could not load local Laya model (%s). Orchestrator will use LLM fallback.", e)
+            _laya_classifier = None
+        finally:
+            _laya_initialized = True
+        return _laya_classifier
 
 try:
     from langsmith import traceable
@@ -69,6 +78,8 @@ def route_with_laya(query: str) -> Optional[str]:
         One of 'SCOUT', 'CONTENT', 'EXERCISE', or None if Laya is unavailable
         or fails, signaling the caller to use the LLM fallback.
     """
+    if not isinstance(query, str) or not query.strip():
+        return None
     if not is_laya_enabled():
         return None
 
@@ -92,6 +103,8 @@ def route_with_laya(query: str) -> Optional[str]:
             choice = result
         elif choice is None and isinstance(result, dict):
             choice = result.get("choice") or result.get("best_choice")
+        if isinstance(choice, str):
+            choice = choice.strip().upper()
 
         if choice in VALID_ROUTES:
             confidence = getattr(result, "confidence", None)
