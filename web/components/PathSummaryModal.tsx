@@ -133,9 +133,9 @@ export function PathSummaryModal({ session, query, domain, onExplore }: PathSumm
 
           {/* CTA */}
           <button
+            type="button"
             onClick={onExplore}
-            className="accent-ring w-full rounded-xl px-6 py-3.5 font-medium text-ink-900 transition-all hover:-translate-y-0.5 flex items-center justify-center gap-2"
-            style={{ background: "var(--color-gold)" }}
+            className="accent-ring flex w-full items-center justify-center gap-2 rounded-xl bg-gold px-6 py-3.5 font-medium text-ink-900 shadow-[0_6px_18px_-6px_oklch(80%_0.12_85/0.45)] transition-all hover:-translate-y-0.5 hover:brightness-105"
           >
             Explore Your Path
             <span className="text-lg">→</span>

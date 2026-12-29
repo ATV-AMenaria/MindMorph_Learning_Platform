@@ -10,21 +10,28 @@ import { FollowUpModal } from "@/components/FollowUpModal";
 import { PathSummaryModal } from "@/components/PathSummaryModal";
 import { EvidenceSources } from "@/components/EvidenceSources";
 import { MarkdownContent } from "@/components/MarkdownContent";
+import { AppHeader } from "@/components/ui/AppHeader";
+import { Button } from "@/components/ui/Button";
+import { AlertBanner } from "@/components/ui/AlertBanner";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { DashboardSkeleton, PipelineProgress } from "@/components/ui/Skeletons";
+import { StudySettingsPopover } from "@/components/StudySettingsPopover";
 import type { FollowUpQuestion, LearningSession, StartSessionResponse } from "@/lib/types";
 import { newRequestId } from "@/lib/useDraft";
 import type { AuthSession } from "@/lib/auth";
 
 export default function HomePage() {
   const { userId, email, ready, signIn, signOut } = useUser();
-  if (!ready) return <Shell><div className="text-text-muted">Loading…</div></Shell>;
+  if (!ready) {
+    return (
+      <div className="min-h-screen">
+        <AppHeader />
+        <DashboardSkeleton />
+      </div>
+    );
+  }
   if (!userId) return <LoginGate onSignIn={signIn} />;
   return <Dashboard userId={userId} email={email ?? userId} onSignOut={signOut} />;
-}
-
-function Shell({ children }: { children: React.ReactNode }) {
-  return (
-    <main className="mx-auto flex min-h-screen max-w-5xl flex-col px-6 py-16">{children}</main>
-  );
 }
 
 function LoginGate({ onSignIn }: { onSignIn: (session: AuthSession) => void }) {
@@ -33,6 +40,7 @@ function LoginGate({ onSignIn }: { onSignIn: (session: AuthSession) => void }) {
   const [registering, setRegistering] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
   async function submit() {
     if (busy) return;
     const trimmedEmail = email.trim();
@@ -51,7 +59,9 @@ function LoginGate({ onSignIn }: { onSignIn: (session: AuthSession) => void }) {
     setBusy(true);
     setError(null);
     try {
-      const result = registering ? await api.register(trimmedEmail, password) : await api.login(trimmedEmail, password);
+      const result = registering
+        ? await api.register(trimmedEmail, password)
+        : await api.login(trimmedEmail, password);
       onSignIn({ accessToken: result.access_token, userId: result.user_id, email: result.email });
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Sign-in failed. Please try again.");
@@ -59,58 +69,122 @@ function LoginGate({ onSignIn }: { onSignIn: (session: AuthSession) => void }) {
       setBusy(false);
     }
   }
+
   return (
-    <Shell>
-      <div className="flex flex-1 flex-col justify-center">
-        <p className="eyebrow mb-4">Adaptive Learning</p>
-        <h1 className="max-w-2xl text-5xl font-semibold leading-[1.05] text-text-strong md:text-6xl">
-          Click a skill. Learn it.{" "}
-          <span style={{ color: "var(--color-gold)" }}>Prove it.</span>
-        </h1>
-        <p className="mt-5 max-w-xl text-lg text-text-muted">
-          MindMorph maps what you want to learn into a skill graph, then adapts the path to how you
-          actually perform.
-        </p>
-        <form
-          className="mt-10 flex max-w-md flex-col gap-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void submit();
-          }}
-        >
-          <input
-            id="auth-email"
-            name="email"
-            type="email"
-            required
-            autoComplete="email"
-            placeholder="you@email.com"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            aria-label="Email"
-            className="accent-ring flex-1 rounded-xl border border-white/10 bg-ink-800 px-4 py-3 text-text-strong placeholder:text-text-muted/60"
-          />
-          <input id="auth-password" name="password" type="password" required minLength={registering ? 8 : 1}
-            autoComplete={registering ? "new-password" : "current-password"}
-            placeholder={registering ? "Password (at least 8 characters)" : "Password"}
-            value={password} onChange={(e) => setPassword(e.target.value)} aria-label="Password"
-            className="accent-ring rounded-xl border border-white/10 bg-ink-800 px-4 py-3 text-text-strong placeholder:text-text-muted/60" />
-          {error && <p role="alert" className="text-sm text-amber-300">{error}</p>}
-          <button
-            type="submit"
-            disabled={busy}
-            className="accent-ring rounded-xl px-5 py-3 font-medium text-ink-900 transition-transform hover:-translate-y-0.5 disabled:opacity-50"
-            style={{ background: "var(--color-gold)" }}
+    <main className="mx-auto flex min-h-screen max-w-6xl items-center px-6 py-12">
+      <div className="grid w-full items-center gap-12 lg:grid-cols-12">
+        <div className="lg:col-span-7">
+          <div className="mb-5 inline-flex items-center gap-2 rounded-full border border-gold/25 bg-gold/10 px-3 py-1">
+            <span className="h-1.5 w-1.5 rounded-full bg-gold" aria-hidden />
+            <span className="eyebrow">Adaptive Learning Studio</span>
+          </div>
+          <h1 className="max-w-2xl text-3xl font-semibold leading-[1.1] tracking-tight text-text-strong sm:text-4xl lg:text-5xl">
+            Click a skill. Learn it.{" "}
+            <span className="text-gold">Prove it.</span>
+          </h1>
+          <p className="mt-4 max-w-xl text-sm leading-relaxed text-text-muted sm:text-base">
+            MindMorph maps what you want to learn into a prerequisite skill graph, adapts the path
+            to how you actually perform, and pairs every concept with hands-on practice.
+          </p>
+          <div className="mt-8 grid max-w-xl grid-cols-3 gap-3 text-left">
+            <div className="rounded-xl border border-white/8 bg-ink-850/70 p-3.5">
+              <p className="font-mono text-xs text-gold">01 · MAP</p>
+              <p className="mt-1 text-xs text-text-muted">Multi-agent skill dependency graph</p>
+            </div>
+            <div className="rounded-xl border border-white/8 bg-ink-850/70 p-3.5">
+              <p className="font-mono text-xs text-mastered">02 · PRACTICE</p>
+              <p className="mt-1 text-xs text-text-muted">Live sandbox &amp; rubric grading</p>
+            </div>
+            <div className="rounded-xl border border-white/8 bg-ink-850/70 p-3.5">
+              <p className="font-mono text-xs text-available">03 · ADAPT</p>
+              <p className="mt-1 text-xs text-text-muted">Dynamic remediation on gaps</p>
+            </div>
+          </div>
+        </div>
+
+        <div className="surface p-6 sm:p-8 lg:col-span-5">
+          <h2 className="text-xl font-semibold text-text-strong">
+            {registering ? "Create your account" : "Welcome back"}
+          </h2>
+          <p className="mt-1 text-sm text-text-muted">
+            {registering
+              ? "Start tracking your personalized skill maps."
+              : "Sign in to continue your learning paths."}
+          </p>
+          <form
+            className="mt-6 flex flex-col gap-3.5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submit();
+            }}
           >
-            {busy ? "Please wait…" : registering ? "Create account" : "Sign in"}
-          </button>
-        </form>
-        <button type="button" disabled={busy} onClick={() => { setRegistering(!registering); setError(null); }}
-          className="accent-ring mt-3 self-start text-sm text-text-muted underline disabled:opacity-50">
-          {registering ? "Use an existing account" : "Create an account"}
-        </button>
+            <div>
+              <label htmlFor="auth-email" className="mb-1.5 block text-xs font-medium text-text-muted">
+                Email
+              </label>
+              <input
+                id="auth-email"
+                name="email"
+                type="email"
+                required
+                autoComplete="email"
+                placeholder="you@email.com"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                aria-label="Email"
+                className="accent-ring w-full rounded-xl border border-white/10 bg-ink-900/70 px-4 py-3 text-sm text-text-strong placeholder:text-text-muted/60"
+              />
+            </div>
+            <div>
+              <label htmlFor="auth-password" className="mb-1.5 block text-xs font-medium text-text-muted">
+                Password
+              </label>
+              <input
+                id="auth-password"
+                name="password"
+                type="password"
+                required
+                minLength={registering ? 8 : 1}
+                autoComplete={registering ? "new-password" : "current-password"}
+                placeholder={registering ? "Password (at least 8 characters)" : "Password"}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                aria-label="Password"
+                className="accent-ring w-full rounded-xl border border-white/10 bg-ink-900/70 px-4 py-3 text-sm text-text-strong placeholder:text-text-muted/60"
+              />
+            </div>
+            {error && (
+              <AlertBanner tone="error" className="py-2.5 text-xs">
+                {error}
+              </AlertBanner>
+            )}
+            <Button
+              type="submit"
+              variant="primary"
+              size="lg"
+              loading={busy}
+              className="mt-1 w-full"
+            >
+              {busy ? "Please wait…" : registering ? "Create account" : "Sign in"}
+            </Button>
+          </form>
+          <div className="mt-5 border-t border-white/8 pt-4 text-center">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              onClick={() => {
+                setRegistering(!registering);
+                setError(null);
+              }}
+            >
+              {registering ? "Use an existing account" : "Create an account"}
+            </Button>
+          </div>
+        </div>
       </div>
-    </Shell>
+    </main>
   );
 }
 
@@ -129,13 +203,13 @@ function Dashboard({ userId, email, onSignOut }: { userId: string; email: string
   const [followUpFailed, setFollowUpFailed] = useState(false);
   const [directResponse, setDirectResponse] = useState<StartSessionResponse | null>(null);
   const directResponseRef = useRef<HTMLElement>(null);
-  // Path summary modal state
   const [showSummary, setShowSummary] = useState(false);
   const [summarySession, setSummarySession] = useState<LearningSession | null>(null);
   const [summarySessionId, setSummarySessionId] = useState<string | null>(null);
-  const [dailyMinutes, setDailyMinutes] = useState<number>(30);
-  const [formatType, setFormatType] = useState<"A" | "B" | "C">("B");
+  const [dailyMinutes, setDailyMinutes] = useState<number>(120);
+  const [formatType, setFormatType] = useState<"A" | "B" | "C">("C");
   const [targetDate, setTargetDate] = useState<string>("");
+
   type PendingCreate = {
     query: string;
     answers: Record<string, string>;
@@ -152,7 +226,10 @@ function Dashboard({ userId, email, onSignOut }: { userId: string; email: string
     queryKey: ["sessions", userId],
     queryFn: () => api.listSessions(userId),
   });
-  const exercises = useQuery({ queryKey: ["exercises", userId], queryFn: () => api.listExercises(userId) });
+  const exercises = useQuery({
+    queryKey: ["exercises", userId],
+    queryFn: () => api.listExercises(userId),
+  });
 
   useEffect(() => {
     if (!directResponse) return;
@@ -164,6 +241,22 @@ function Dashboard({ userId, email, onSignOut }: { userId: string; email: string
     });
     return () => cancelAnimationFrame(raf);
   }, [directResponse]);
+
+  function prefetchSession(sessionId: string) {
+    void qc.prefetchQuery({
+      queryKey: ["session", userId, sessionId],
+      queryFn: () => api.getSession(userId, sessionId),
+      staleTime: 30_000,
+    });
+  }
+
+  function prefetchExercise(exerciseId: string) {
+    void qc.prefetchQuery({
+      queryKey: ["exercise", userId, exerciseId],
+      queryFn: () => api.getExercise(userId, exerciseId),
+      staleTime: 30_000,
+    });
+  }
 
   async function handleCreate() {
     if (!query.trim() || creating) return;
@@ -214,7 +307,6 @@ function Dashboard({ userId, email, onSignOut }: { userId: string; email: string
     setStageLabel("Starting agents");
     setCreateError(null);
 
-    // Extract scope if present, else fallback
     const scope = answers.scope || "foundation";
 
     try {
@@ -236,13 +328,11 @@ function Dashboard({ userId, email, onSignOut }: { userId: string; email: string
           }
           if (res.session_id && res.learning_session) {
             setPendingCreate(null);
-            // Show summary card instead of immediately navigating
             setSummarySession(res.learning_session as LearningSession);
             setSummarySessionId(res.session_id);
             setShowSummary(true);
           } else if (res.session_id) {
             setPendingCreate(null);
-            // Fallback: navigate directly if no learning_session in response
             router.push(`/session/${res.session_id}`);
           } else {
             setPendingCreate(null);
@@ -273,218 +363,291 @@ function Dashboard({ userId, email, onSignOut }: { userId: string; email: string
   }
 
   return (
-    <Shell>
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <p className="eyebrow">MindMorph</p>
-        <button
-          onClick={onSignOut}
-          className="accent-ring max-w-full truncate rounded px-2 py-1 text-sm text-text-muted hover:text-text"
-        >
-          {email} · sign out
-        </button>
-      </header>
+    <div className="min-h-screen pb-16">
+      <AppHeader
+        rightSlot={
+          <Button variant="ghost" size="sm" onClick={onSignOut}>
+            <span className="max-w-[160px] truncate">{email}</span>
+            <span className="text-text-muted">· sign out</span>
+          </Button>
+        }
+      />
 
-      <section className="surface mt-8 p-6">
-        {/* Screen-reader-only progress: stageLabel is otherwise visible text alone, so a screen reader
-            user gets nothing for the ~38s build. Stages arrive a few seconds apart (not token-rate), so
-            each one is announced — polite + atomic keeps it from interrupting typing elsewhere. */}
-        <div aria-live="polite" aria-atomic="true" className="sr-only">
-          {creating ? stageLabel ?? "Starting agents" : ""}
-        </div>
-        <h2 className="text-xl font-semibold text-text-strong">Start a new path</h2>
-        <form
-          className="mt-4 flex flex-col gap-3 sm:flex-row"
-          onSubmit={(e) => {
-            e.preventDefault();
-            handleCreate();
-          }}
-        >
-          <input
-            placeholder="e.g. Learn Python for data science, Master guitar chords, Financial modeling..."
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            aria-label="What do you want to learn?"
-            className="accent-ring flex-1 rounded-xl border border-white/10 bg-ink-850 px-4 py-3 text-text-strong placeholder:text-text-muted/60"
-          />
-          <button
-            type="submit"
-            id="generate-path"
-            disabled={creating}
-            className="accent-ring rounded-xl px-5 py-3 font-medium text-ink-900 disabled:opacity-60"
-            style={{ background: "var(--color-gold)" }}
-          >
-            {creating ? "Building…" : "Generate"}
-          </button>
-        </form>
-        <div className="mt-3 flex flex-wrap items-center gap-4 text-xs text-text-muted">
-          <label className="flex items-center gap-2">
-            <span>Daily pace</span>
-            <select
-              aria-label="Daily study minutes"
-              value={dailyMinutes}
-              onChange={(e) => setDailyMinutes(Number(e.target.value))}
-              className="accent-ring rounded-lg border border-white/10 bg-ink-850 px-2.5 py-1.5 text-text-strong"
-            >
-              <option value={20}>20 min / day</option>
-              <option value={30}>30 min / day</option>
-              <option value={45}>45 min / day</option>
-              <option value={60}>60 min / day</option>
-              <option value={90}>90 min / day</option>
-            </select>
-          </label>
-          <label className="flex items-center gap-2">
-            <span>Lesson depth</span>
-            <select
-              aria-label="Lesson depth"
-              value={formatType}
-              onChange={(e) => setFormatType(e.target.value as "A" | "B" | "C")}
-              className="accent-ring rounded-lg border border-white/10 bg-ink-850 px-2.5 py-1.5 text-text-strong"
-            >
-              <option value="A">5-min Boost</option>
-              <option value="B">20-min Builder</option>
-              <option value="C">2-hour Sprint</option>
-            </select>
-          </label>
-          <label className="flex items-center gap-2">
-            <span>Target date (optional)</span>
-            <input
-              type="date"
-              aria-label="Target completion date"
-              value={targetDate}
-              onChange={(e) => setTargetDate(e.target.value)}
-              className="accent-ring rounded-lg border border-white/10 bg-ink-850 px-2.5 py-1.5 text-text-strong"
-            />
-          </label>
-          {targetDate && (
-            <button
-              type="button"
-              onClick={() => setTargetDate("")}
-              className="accent-ring rounded border border-white/10 px-2 py-1 text-text-muted hover:text-text"
-            >
-              Clear date
-            </button>
-          )}
-        </div>
-        {createError && (
-          <p role="alert" className="mt-3 text-sm" style={{ color: "var(--color-review)" }}>
-            {createError}
-          </p>
-        )}
-        {createError && pendingCreate && <button type="button" className="accent-ring mt-3 rounded-lg border px-4 py-2" disabled={creating} onClick={() => void createWithPreferences(pendingCreate)}>Retry with the same choices</button>}
-        {followUpFailed && !creating && <button type="button" className="accent-ring mt-3 rounded-lg border px-4 py-2" onClick={() => void handleFollowUpSubmit({})}>Continue without questions</button>}
-        {createNotice && (
-          <div role="status" className="mt-4">
-            <p className="eyebrow mb-1">{directResponse?.exercise?.id ? "Exercise ready" : "Answered directly"}</p>
-            <p className="text-sm text-text-muted">{createNotice}</p>
+      <main className="mx-auto max-w-7xl px-4 pt-8 sm:px-6 md:px-10">
+        {/* Hero Goal Composer */}
+        <section className="surface p-6 md:p-8">
+          <div aria-live="polite" aria-atomic="true" className="sr-only">
+            {creating ? stageLabel ?? "Starting agents" : ""}
           </div>
-        )}
-        {directResponse && (
-          <section
-            ref={directResponseRef}
-            className="mt-4 rounded-2xl border border-white/10 bg-ink-850/60 p-5 md:p-6"
-            aria-label="Direct answer"
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div>
+              <p className="eyebrow">Goal Composer</p>
+              <h1 className="mt-1 text-2xl font-semibold tracking-tight text-text-strong">
+                Start a new path
+              </h1>
+            </div>
+            <span className="font-mono text-xs text-text-muted">
+              Roadmap · Lesson · Exercise
+            </span>
+          </div>
+
+          <form
+            className="mt-5 flex flex-col gap-3 sm:flex-row"
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleCreate();
+            }}
           >
-            <MarkdownContent
-              content={
-                directResponse.final_content ||
-                directResponse.exercise?.statement ||
-                "No answer was generated. Please try again."
+            <input
+              placeholder="e.g. Learn Python for data science, Master guitar chords, Financial modeling..."
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              aria-label="What do you want to learn?"
+              className="accent-ring flex-1 rounded-xl border border-white/12 bg-ink-900/75 px-4 py-3 text-text-strong placeholder:text-text-muted/60"
+            />
+            <Button
+              type="submit"
+              id="generate-path"
+              variant="primary"
+              size="lg"
+              loading={creating}
+              disabled={!query.trim()}
+            >
+              {creating ? "Building…" : "Generate"}
+            </Button>
+          </form>
+
+          <StudySettingsPopover
+            formatType={formatType}
+            onChangeFormat={setFormatType}
+            dailyMinutes={dailyMinutes}
+            onChangeDailyMinutes={setDailyMinutes}
+            targetDate={targetDate}
+            onChangeTargetDate={setTargetDate}
+          />
+
+          {creating && <PipelineProgress stageLabel={stageLabel} />}
+
+          {createError && (
+            <AlertBanner
+              tone="error"
+              className="mt-4"
+              actions={
+                <>
+                  {pendingCreate && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={creating}
+                      onClick={() => void createWithPreferences(pendingCreate)}
+                    >
+                      Retry with the same choices
+                    </Button>
+                  )}
+                  {followUpFailed && !creating && (
+                    <Button variant="secondary" size="sm" onClick={() => void handleFollowUpSubmit({})}>
+                      Continue without questions
+                    </Button>
+                  )}
+                </>
               }
-              grounding={directResponse.grounding}
-            />
-            <EvidenceSources evidence={directResponse.grounding} />
-            {directResponse.exercise?.id && (
-              <button
-                type="button"
-                onClick={() => router.push(`/exercise/${encodeURIComponent(directResponse.exercise!.id!)}`)}
-                className="accent-ring mt-4 inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-medium text-ink-900 transition-transform hover:-translate-y-0.5"
-                style={{ background: "var(--color-gold)" }}
-              >
-                Solve exercise →
-              </button>
-            )}
-          </section>
-        )}
-        {creating && (
-          <p className="mt-3 flex items-center gap-2 text-sm text-text-muted">
-            <span
-              className="h-3 w-3 animate-spin rounded-full border-2 border-transparent"
-              style={{ borderTopColor: "var(--color-gold)", borderRightColor: "var(--color-gold)" }}
-            />
-            <span className="eyebrow mb-0">{stageLabel ?? "Starting agents"}</span>
-          </p>
-        )}
-      </section>
-
-      {showFollowUp && (
-        <FollowUpModal
-          questions={followUpQuestions}
-          domain={detectedDomain}
-          onSubmit={handleFollowUpSubmit}
-          onCancel={() => setShowFollowUp(false)}
-        />
-      )}
-
-      {showSummary && summarySession && (
-        <PathSummaryModal
-          session={summarySession}
-          query={query}
-          domain={detectedDomain}
-          onExplore={handleExplorePath}
-        />
-      )}
-
-      <KnowledgeUpload userId={userId} />
-
-      <section className="mt-10">
-        <h2 className="text-sm uppercase tracking-wider text-text-muted">Saved exercises</h2>
-        {exercises.isError && <p role="alert" className="mt-3 text-sm">Could not load saved exercises. <button className="underline" onClick={() => void exercises.refetch()}>Retry</button></p>}
-        <div className="mt-4 grid gap-3">
-          {exercises.isLoading && <p className="text-text-muted">Loading…</p>}
-          {exercises.data?.length === 0 && (
-            <p className="text-text-muted">No saved exercises yet.</p>
-          )}
-          {exercises.data?.map((exercise) => (
-            <button
-              key={exercise.id}
-              type="button"
-              onClick={() => router.push(`/exercise/${encodeURIComponent(exercise.id!)}`)}
-              className="surface accent-ring group flex items-center justify-between gap-3 p-5 text-left transition-transform hover:-translate-y-0.5"
             >
-              <span className="min-w-0 truncate font-medium text-text-strong">
-                {exercise.statement
-                  ?.split("\n")
-                  .find((line) => line.trim())
-                  ?.replace(/^#+\s*/, "")
-                  .trim()
-                  .slice(0, 100) || "Saved exercise"}
-              </span>
-              <span className="shrink-0 text-sm text-text-muted group-hover:text-gold">Resume →</span>
-            </button>
-          ))}
-        </div>
-      </section>
-
-      {sessions.isError && <p role="alert" className="mt-6 text-sm">Could not load saved paths. <button className="underline" onClick={() => void sessions.refetch()}>Retry saved paths</button></p>}
-      <section className="mt-10">
-        <h2 className="text-sm uppercase tracking-wider text-text-muted">Your paths</h2>
-        <div className="mt-4 grid gap-3">
-          {sessions.isLoading && <p className="text-text-muted">Loading…</p>}
-          {sessions.data?.length === 0 && (
-            <p className="text-text-muted">No paths yet — start one above.</p>
+              {createError}
+            </AlertBanner>
           )}
-          {sessions.data?.map((s) => (
-            <button
-              key={s.session_id}
-              onClick={() => router.push(`/session/${s.session_id}`)}
-              className="surface accent-ring group flex items-center justify-between gap-3 p-5 text-left transition-transform hover:-translate-y-0.5"
+
+          {!createError && followUpFailed && !creating && (
+            <AlertBanner
+              tone="info"
+              className="mt-4"
+              actions={
+                <Button variant="secondary" size="sm" onClick={() => void handleFollowUpSubmit({})}>
+                  Continue without questions
+                </Button>
+              }
             >
-              <span className="min-w-0 truncate font-medium text-text-strong">{s.title || "Untitled path"}</span>
-              <span className="shrink-0 text-sm text-text-muted group-hover:text-gold">Resume →</span>
-            </button>
-          ))}
+              Preference questions weren&apos;t needed or unavailable. You can generate directly.
+            </AlertBanner>
+          )}
+
+          {createNotice && (
+            <AlertBanner tone="success" role="status" className="mt-4" title={directResponse?.exercise?.id ? "Exercise ready" : "Answered directly"}>
+              {createNotice}
+            </AlertBanner>
+          )}
+
+          {directResponse && (
+            <section
+              ref={directResponseRef}
+              className="mt-5 rounded-2xl border border-white/10 bg-ink-900/60 p-5 md:p-6"
+              aria-label="Direct answer"
+            >
+              <MarkdownContent
+                content={
+                  directResponse.final_content ||
+                  directResponse.exercise?.statement ||
+                  "No answer was generated. Please try again."
+                }
+                grounding={directResponse.grounding}
+              />
+              <EvidenceSources evidence={directResponse.grounding} />
+              {directResponse.exercise?.id && (
+                <Button
+                  variant="primary"
+                  size="md"
+                  className="mt-4"
+                  onClick={() => router.push(`/exercise/${encodeURIComponent(directResponse.exercise!.id!)}`)}
+                >
+                  Solve exercise →
+                </Button>
+              )}
+            </section>
+          )}
+        </section>
+
+        {showFollowUp && (
+          <FollowUpModal
+            questions={followUpQuestions}
+            domain={detectedDomain}
+            onSubmit={handleFollowUpSubmit}
+            onCancel={() => setShowFollowUp(false)}
+          />
+        )}
+
+        {showSummary && summarySession && (
+          <PathSummaryModal
+            session={summarySession}
+            query={query}
+            domain={detectedDomain}
+            onExplore={handleExplorePath}
+          />
+        )}
+
+        {/* 2-Column Workspace Grid */}
+        <div className="mt-8 grid items-start gap-8 lg:grid-cols-12">
+          <div className="space-y-8 lg:col-span-8">
+            <section>
+              <div className="mb-3 flex items-center justify-between">
+                <h2 className="text-xs font-semibold uppercase tracking-[0.16em] text-text-muted">
+                  Your paths
+                </h2>
+                {sessions.data && (
+                  <span className="font-mono text-xs text-text-muted">{sessions.data.length}</span>
+                )}
+              </div>
+              {sessions.isError && (
+                <AlertBanner
+                  tone="error"
+                  actions={
+                    <Button variant="secondary" size="sm" onClick={() => void sessions.refetch()}>
+                      Retry saved paths
+                    </Button>
+                  }
+                >
+                  Could not load saved paths.
+                </AlertBanner>
+              )}
+              {sessions.isLoading ? (
+                <div className="grid gap-3">
+                  <div className="skeleton-block h-20 rounded-2xl" />
+                  <div className="skeleton-block h-20 rounded-2xl" />
+                </div>
+              ) : sessions.data?.length === 0 ? (
+                <EmptyState
+                  title="No learning paths yet"
+                  description="Enter any skill or goal in the composer above to build your first interactive roadmap."
+                />
+              ) : (
+                <div className="grid gap-3">
+                  {sessions.data?.map((s) => (
+                    <button
+                      key={s.session_id}
+                      type="button"
+                      onMouseEnter={() => prefetchSession(s.session_id)}
+                      onFocus={() => prefetchSession(s.session_id)}
+                      onClick={() => router.push(`/session/${s.session_id}`)}
+                      className="surface accent-ring group flex items-center justify-between gap-4 p-5 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-gold/30"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-medium text-text-strong group-hover:text-gold transition-colors">
+                          {s.title || "Untitled path"}
+                        </p>
+                        <p className="mt-1 text-xs text-text-muted">Open skill map &amp; lessons</p>
+                      </div>
+                      <span className="shrink-0 rounded-lg border border-white/10 bg-ink-900/60 px-3 py-1.5 text-xs font-medium text-text-muted transition-colors group-hover:border-gold/35 group-hover:text-gold">
+                        Resume →
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section>
+              <div className="mb-3 flex items-center justify-between">
+                <h2 className="text-xs font-semibold uppercase tracking-[0.16em] text-text-muted">
+                  Saved exercises
+                </h2>
+                {exercises.data && (
+                  <span className="font-mono text-xs text-text-muted">{exercises.data.length}</span>
+                )}
+              </div>
+              {exercises.isError && (
+                <AlertBanner
+                  tone="error"
+                  actions={
+                    <Button variant="secondary" size="sm" onClick={() => void exercises.refetch()}>
+                      Retry
+                    </Button>
+                  }
+                >
+                  Could not load saved exercises.
+                </AlertBanner>
+              )}
+              {exercises.isLoading ? (
+                <div className="grid gap-3">
+                  <div className="skeleton-block h-16 rounded-2xl" />
+                </div>
+              ) : exercises.data?.length === 0 ? (
+                <EmptyState
+                  icon="⌨"
+                  title="No saved exercises yet"
+                  description="Ask for a standalone coding challenge or quiz above to practice anytime."
+                />
+              ) : (
+                <div className="grid gap-3">
+                  {exercises.data?.map((exercise) => (
+                    <button
+                      key={exercise.id}
+                      type="button"
+                      onMouseEnter={() => exercise.id && prefetchExercise(exercise.id)}
+                      onFocus={() => exercise.id && prefetchExercise(exercise.id)}
+                      onClick={() => router.push(`/exercise/${encodeURIComponent(exercise.id!)}`)}
+                      className="surface accent-ring group flex items-center justify-between gap-4 p-4 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-gold/30"
+                    >
+                      <span className="min-w-0 truncate text-sm font-medium text-text-strong group-hover:text-gold transition-colors">
+                        {exercise.statement
+                          ?.split("\n")
+                          .find((line) => line.trim())
+                          ?.replace(/^#+\s*/, "")
+                          .trim()
+                          .slice(0, 100) || "Saved exercise"}
+                      </span>
+                      <span className="shrink-0 rounded-lg border border-white/10 bg-ink-900/60 px-3 py-1.5 text-xs font-medium text-text-muted transition-colors group-hover:border-gold/35 group-hover:text-gold">
+                        Resume →
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+
+          <aside className="lg:col-span-4 lg:sticky lg:top-20">
+            <KnowledgeUpload userId={userId} />
+          </aside>
         </div>
-      </section>
-    </Shell>
+      </main>
+    </div>
   );
 }
