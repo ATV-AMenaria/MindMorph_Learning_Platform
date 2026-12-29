@@ -23,11 +23,14 @@ from agents.followup.followup_schema import FollowUpQuestions
 from prompts.followup_prompt import FOLLOWUP_SYSTEM_PROMPT, FOLLOWUP_HUMAN_TEMPLATE
 
 
+_TIME_QUESTION_IDS = {"timeframe", "time_frame", "duration", "schedule", "hours_per_day", "pace"}
+
+
 class FollowUpAgent:
     """Analyzes user query and generates clarifying questions (structured output)."""
 
     def __init__(self, push_to_langsmith: bool = False):
-        self.llm = get_chat_model("default")
+        self.llm = get_chat_model("default", temperature=0.45)
         self.structured_llm = self.llm.with_structured_output(FollowUpQuestions, method="json_schema")
         system_template = SystemMessagePromptTemplate.from_template(FOLLOWUP_SYSTEM_PROMPT)
         human_template = HumanMessagePromptTemplate.from_template(FOLLOWUP_HUMAN_TEMPLATE)
@@ -44,6 +47,13 @@ class FollowUpAgent:
                 self.chat_prompt.format_messages(user_query=user_query)
             )
             if result is not None:
+                filtered = [
+                    q for q in result.questions
+                    if q.id.lower() not in _TIME_QUESTION_IDS
+                    and "time" not in q.id.lower()
+                ]
+                if filtered:
+                    result.questions = filtered
                 logger.info("FollowUp: generated %d question(s)", len(result.questions))
             return result
         except Exception:

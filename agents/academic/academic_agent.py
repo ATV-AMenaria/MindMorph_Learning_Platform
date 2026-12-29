@@ -49,7 +49,7 @@ class AcademicAgent:
 
         # Scrape top universities (Harvard, Oxford, MIT, Stanford, etc.) if not provided
         university_evidence = grounded_syllabi
-        if not university_evidence and self.scraper and hasattr(self.scraper, "get_grounded_curricula_sync"):
+        if university_evidence is None and self.scraper and hasattr(self.scraper, "get_grounded_curricula_sync"):
             try:
                 curricula = self.scraper.get_grounded_curricula_sync(user_query)
                 if curricula and isinstance(curricula, list):

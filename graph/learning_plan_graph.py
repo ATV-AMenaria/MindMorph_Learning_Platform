@@ -237,15 +237,35 @@ def build_graph(
             return "exercise"
         return "placeholder"
 
-    def scout_node(state: LearningPlanState) -> dict:
+    async def scout_node(state: LearningPlanState) -> dict:
         with span("graph.scout"):
-            out = scout.generate_specialized_queries(with_profile(state["user_query"], state.get("learner_profile")))
+            out = await asyncio.to_thread(
+                scout.generate_specialized_queries,
+                with_profile(state["user_query"], state.get("learner_profile")),
+            )
         return {"scout_queries": _normalize_scout_queries(out)}
 
-    def academic_node(state: LearningPlanState) -> dict:
+    async def academic_node(state: LearningPlanState) -> dict:
         query = state.get("scout_queries", {}).get("ACADEMIC") or state["user_query"]
+        profiled_query = with_profile(query, state.get("learner_profile"))
         with span("graph.academic"):
-            resp = academic.provide_academic_roadmap(with_profile(query, state.get("learner_profile")))
+            grounded_syllabi = None
+            scraper = getattr(academic, "scraper", None)
+            if scraper is not None and hasattr(scraper, "get_grounded_curricula"):
+                try:
+                    curricula = await asyncio.wait_for(
+                        scraper.get_grounded_curricula(profiled_query),
+                        timeout=6.0,
+                    )
+                    if curricula and isinstance(curricula, list) and hasattr(scraper, "format_for_prompt"):
+                        grounded_syllabi = scraper.format_for_prompt(curricula)
+                except Exception as exc:
+                    logger.warning("Academic: async university scraper skipped (%s)", exc)
+            resp = await asyncio.to_thread(
+                academic.provide_academic_roadmap,
+                profiled_query,
+                grounded_syllabi=grounded_syllabi or "",
+            )
         return {"academic_output": resp.content if resp else None}
 
     async def market_node(state: LearningPlanState) -> dict:
@@ -268,7 +288,7 @@ def build_graph(
             resp = await asyncio.to_thread(practical.provide_practical_advice, with_profile(query, state.get("learner_profile")), github_repos=repos)
         return {"practical_output": resp.content if resp else None}
 
-    def consensus_node(state: LearningPlanState) -> dict:
+    async def consensus_node(state: LearningPlanState) -> dict:
         market_data = state.get("market_output")
         market_text = market_data.get("summary") if market_data else None
         if not market_text:
@@ -289,7 +309,8 @@ def build_graph(
 
         grounding_kwargs = {"knowledge_evidence": state["grounding"]} if (state.get("grounding") or {}).get("passages") else {}
         with span("graph.consensus"):
-            sg = consensus.build_skill_graph(
+            sg = await asyncio.to_thread(
+                consensus.build_skill_graph,
                 with_profile(state["user_query"], state.get("learner_profile")),
                 state.get("academic_output"),
                 market_text,
@@ -307,7 +328,8 @@ def build_graph(
             validate_skill_graph(graph_dict)
         except ValueError as exc:
             # One bounded repair request, then fail clearly instead of persisting an impossible path.
-            sg = consensus.build_skill_graph(
+            sg = await asyncio.to_thread(
+                consensus.build_skill_graph,
                 with_profile(state["user_query"], state.get("learner_profile")),
                 state.get("academic_output"), market_text, state.get("practical_output"),
                 scope_instruction=scope_instruction + " Repair structural error: " + str(exc),
@@ -344,13 +366,18 @@ def build_graph(
             bundle = empty_evidence("unavailable")
         return {"grounding": bundle}
 
-    def reviewer_node(state: LearningPlanState) -> dict:
+    async def reviewer_node(state: LearningPlanState) -> dict:
         sg = state.get("skill_graph")
         if not sg:
             return {"review_passed": False, "review_notes": "No skill graph was produced to review."}
         with span("graph.reviewer"):
             kwargs = {"knowledge_evidence": state["grounding"]} if (state.get("grounding") or {}).get("passages") else {}
-            res = reviewer.review_skill_graph(with_profile(state["user_query"], state.get("learner_profile")), json.dumps(sg), **kwargs)
+            res = await asyncio.to_thread(
+                reviewer.review_skill_graph,
+                with_profile(state["user_query"], state.get("learner_profile")),
+                json.dumps(sg),
+                **kwargs,
+            )
         if not res:
             logger.warning("Reviewer failed to evaluate the skill graph for %r", state["user_query"])
             return {"review_passed": False, "review_notes": "Reviewer failed to evaluate the skill graph."}

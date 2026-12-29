@@ -211,10 +211,31 @@ def generate_followup(query: str) -> dict | None:
 
 
 def _run_assessment(skill_graph: dict, learner_profile: Optional[dict] = None) -> Optional[dict]:
-    """Generate the diagnostic MCQ quiz for a new path. Best-effort: any failure returns None so path
-    creation never fails on the assessment (the frontend then just shows the graph directly)."""
+    """Generate the diagnostic MCQ quiz for a new path. Best-effort: any failure or timeout returns
+    None so path creation never hangs or fails on the assessment."""
+    compact_graph = {
+        "nodes": [
+            {
+                "id": n.get("id"),
+                "label": n.get("label", ""),
+                "description": n.get("description", ""),
+            }
+            for n in (skill_graph.get("nodes") or [])[:8]
+        ]
+    }
+    payload = with_profile(json.dumps(compact_graph), learner_profile)
     try:
-        quiz = _get_assessment_agent().assess(with_profile(json.dumps(skill_graph), learner_profile))
+        from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
+
+        pool = ThreadPoolExecutor(max_workers=1)
+        future = pool.submit(_get_assessment_agent().assess, payload)
+        try:
+            quiz = future.result(timeout=25.0)
+        except FuturesTimeoutError:
+            logger.warning("service: assessment generation timed out after 25s; continuing without a quiz")
+            pool.shutdown(wait=False, cancel_futures=True)
+            return None
+        pool.shutdown(wait=False)
     except Exception:
         logger.exception("service: assessment generation failed; continuing without a quiz")
         return None
@@ -507,9 +528,18 @@ async def astream_session(user_query: str, format_type: str = "B",
                 final_state.update(node_output or {})
                 yield {"stage": node_name, "label": STAGE_LABELS.get(node_name, node_name)}
     final_state.update(graph_identity=identity, canonical_topic=identity, public_query=user_query)
-    result = _route_final_state(final_state, format_type, spans_payload(spans), preferences,
-                                profile.get("primary_language"), profile.get("scope"), profile.get("domain"),
-                                daily_minutes=daily_minutes, target_date=target_date)
+    result = await asyncio.to_thread(
+        _route_final_state,
+        final_state,
+        format_type,
+        spans_payload(spans),
+        preferences,
+        profile.get("primary_language"),
+        profile.get("scope"),
+        profile.get("domain"),
+        daily_minutes=daily_minutes,
+        target_date=target_date,
+    )
     yield {"result": result}
 
 
@@ -523,6 +553,7 @@ def _run_lesson(
     primary_language: Optional[str] = None,
     learner_profile: Optional[dict] = None,
     public_query: Optional[str] = None,
+    daily_minutes: Optional[int] = None,
 ) -> tuple[dict, dict]:
     """Invoke the lesson graph for one skill node (content + embedded exercise).
 
@@ -543,6 +574,7 @@ def _run_lesson(
                 "path_context": path_context,
                 "learner_profile": learner_profile,
                 "primary_language": primary_language,
+                "daily_minutes": daily_minutes,
             },
             config={"callbacks": [meter]},
         )
@@ -663,6 +695,9 @@ def open_lesson(ls: dict, node_id: str, user_id: Optional[str] = None) -> dict:
                 lesson_kwargs["learner_profile"] = ls["learner_profile"]
             if ls.get("primary_language") is not None:
                 lesson_kwargs["primary_language"] = ls.get("primary_language")
+            daily_mins = (ls.get("schedule_config") or {}).get("daily_minutes")
+            if daily_mins is not None:
+                lesson_kwargs["daily_minutes"] = daily_mins
             out, lesson_usage = _run_lesson(
                 node, ls.get("format_type", "B"), prior_weaknesses, user_id,
                 **lesson_kwargs

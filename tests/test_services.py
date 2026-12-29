@@ -65,7 +65,7 @@ def test_open_lesson_blocks_locked_node(monkeypatch):
 def test_open_lesson_composes_and_caches(monkeypatch):
     calls = {"n": 0}
 
-    def fake_run_lesson(node, fmt, weak, user_id=None, path_context=None):
+    def fake_run_lesson(node, fmt, weak, user_id=None, path_context=None, **_kwargs):
         calls["n"] += 1
         return {
             "content": f"lesson for {node['id']}",

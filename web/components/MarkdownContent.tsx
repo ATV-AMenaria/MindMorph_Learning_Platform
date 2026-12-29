@@ -1,12 +1,24 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import "highlight.js/styles/tokyo-night-dark.css";
 import type { GroundingInfo } from "@/lib/types";
 import { citedText } from "./EvidenceSources";
-import { MermaidDiagram } from "./MermaidDiagram";
+
+const MermaidDiagram = dynamic(
+  () => import("./MermaidDiagram").then((m) => m.MermaidDiagram),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="skeleton-block my-4 flex h-44 items-center justify-center rounded-xl text-xs text-text-muted">
+        Rendering diagram…
+      </div>
+    ),
+  },
+);
 
 // rehype-highlight runs before these component overrides and only colorizes languages it
 // recognizes; `ignoreMissing` makes it skip the ```mermaid fence untouched (no such grammar), so
