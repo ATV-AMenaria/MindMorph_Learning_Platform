@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
@@ -10,14 +11,22 @@ import { LessonPanel } from "@/components/LessonPanel";
 import { LessonSkeleton } from "@/components/LessonSkeleton";
 import { PracticeHistory } from "@/components/PracticeHistory";
 import { RoadmapSchedule } from "@/components/RoadmapSchedule";
-import { SkillGraph } from "@/components/SkillGraph";
 import { TutorChat } from "@/components/TutorChat";
 import { EvidenceSources } from "@/components/EvidenceSources";
+import { AppHeader } from "@/components/ui/AppHeader";
+import { Button } from "@/components/ui/Button";
+import { AlertBanner } from "@/components/ui/AlertBanner";
+import { GraphSkeleton, SessionSkeleton } from "@/components/ui/Skeletons";
 import { LockedError, api } from "@/lib/api";
 import { completeNodeIds, incompletePrereqLabels, lockedNodeIds } from "@/lib/status";
 import type { GradeResult as GradeResultT, SessionResponse } from "@/lib/types";
 import { useUser } from "@/lib/useUser";
 import { completeDraftAttempt, newRequestId } from "@/lib/useDraft";
+
+const SkillGraph = dynamic(
+  () => import("@/components/SkillGraph").then((m) => m.SkillGraph),
+  { ssr: false, loading: () => <GraphSkeleton /> },
+);
 
 function scrollToElement(
   el: HTMLElement | null,
@@ -43,32 +52,38 @@ export default function SessionPage() {
   const { userId, ready } = useUser();
   const router = useRouter();
   const sessionId = String(useParams().sessionId);
-  useEffect(() => { if (ready && !userId) router.replace("/"); }, [ready, userId, router]);
+  useEffect(() => {
+    if (ready && !userId) router.replace("/");
+  }, [ready, userId, router]);
+
   const qc = useQueryClient();
   const [lockMsg, setLockMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [recoverableAttempt, setRecoverableAttempt] = useState<{ nodeId: string; attemptId: string } | null>(null);
-  // Only set when a grade response actually grew the graph — drives the SkillGraph camera cue so an
-  // off-screen rewire (learner scrolled down at the editor) doesn't go unnoticed.
   const [rewireFocusIds, setRewireFocusIds] = useState<string[] | undefined>(undefined);
-  // The grade the learner just got, held here rather than inside LessonPanel: a failing grade makes
-  // the backend drop the cached lesson (so the next one targets the gaps), which unmounts the panel
-  // and would take the score with it. Keyed by node so it can never render against another skill.
   const [gradeOutcome, setGradeOutcome] = useState<
     { nodeId: string; result: GradeResultT; newNodeCount: number } | null
   >(null);
-  // Announced through a single polite live region below — the meaningful state changes a screen
-  // reader user otherwise gets no signal for at all: lesson generation starting/finishing, a grade
-  // coming back, and the graph growing new prerequisite nodes (all of which change the page's
-  // structure without moving focus).
   const [liveMessage, setLiveMessage] = useState("");
   const [showResults, setShowResults] = useState(false);
+  const [showBackToMap, setShowBackToMap] = useState(false);
 
+  const mapSectionRef = useRef<HTMLElement>(null);
+  const scheduleSectionRef = useRef<HTMLDivElement>(null);
   const lessonSectionRef = useRef<HTMLElement>(null);
+  const historySectionRef = useRef<HTMLDivElement>(null);
   const statusBannerRef = useRef<HTMLDivElement>(null);
   const resultsSectionRef = useRef<HTMLElement>(null);
   const [lessonScrollTicket, setLessonScrollTicket] = useState(0);
   const [statusScrollTicket, setStatusScrollTicket] = useState(0);
+
+  useEffect(() => {
+    const onScroll = () => {
+      setShowBackToMap(window.scrollY > 460);
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
 
   useEffect(() => {
     if (lessonScrollTicket === 0) return;
@@ -96,18 +111,25 @@ export default function SessionPage() {
     enabled: !!userId,
   });
 
-  // Both mutations return the full, server-updated learning_session; write it straight into the
-  // cache so the graph re-colors and any remedial node appears without a refetch.
   const writeBack = (res: SessionResponse) => qc.setQueryData(key, res);
   const practiceRequest = useRef<{ node: string; revision?: string; id: string } | null>(null);
   const practice = useMutation({
     mutationFn: (node: string) => {
       const revision = sessionQ.data?.learning_session.lessons[node]?.exercise?.revision;
-      if (practiceRequest.current?.node !== node || practiceRequest.current.revision !== revision) practiceRequest.current = { node, revision, id: newRequestId() };
+      if (practiceRequest.current?.node !== node || practiceRequest.current.revision !== revision) {
+        practiceRequest.current = { node, revision, id: newRequestId() };
+      }
       return api.newPractice(userId!, sessionId, node, revision, practiceRequest.current.id);
     },
-    onSuccess: res => { writeBack(res); practiceRequest.current = null; setRecoverableAttempt(null); setErrorMsg(null); setGradeOutcome(null); setLiveMessage("New practice ready. Your previous draft is available to restore."); },
-    onError: e => setErrorMsg(e.message),
+    onSuccess: (res) => {
+      writeBack(res);
+      practiceRequest.current = null;
+      setRecoverableAttempt(null);
+      setErrorMsg(null);
+      setGradeOutcome(null);
+      setLiveMessage("New practice ready. Your previous draft is available to restore.");
+    },
+    onError: (e) => setErrorMsg(e.message),
   });
 
   const open = useMutation({
@@ -115,21 +137,27 @@ export default function SessionPage() {
     onSuccess: (res) => {
       writeBack(res);
       setErrorMsg(null);
-      // A freshly opened lesson carries a different exercise, so the previous grade no longer applies.
       setGradeOutcome(null);
       setLiveMessage("Lesson ready.");
       requestAnimationFrame(() => scrollToElement(lessonSectionRef.current, "start", true));
     },
     onError: (e) => {
       if (e instanceof LockedError) setLockMsg(`Locked — first complete: ${e.pending.join(", ")}`);
-      else setErrorMsg(e.message); // e.g. 503 generation rate-limited — show "try again", not a crash
+      else setErrorMsg(e.message);
       setStatusScrollTicket((n) => n + 1);
     },
   });
 
   const grade = useMutation({
     mutationFn: ({ nodeId, solution, attemptId }: { nodeId: string; solution: string; attemptId: string }) =>
-      api.grade(userId!, sessionId, nodeId, solution, sessionQ.data?.learning_session.lessons[nodeId]?.exercise?.revision, attemptId),
+      api.grade(
+        userId!,
+        sessionId,
+        nodeId,
+        solution,
+        sessionQ.data?.learning_session.lessons[nodeId]?.exercise?.revision,
+        attemptId,
+      ),
     onSuccess: (res, vars) => {
       writeBack(res);
       setErrorMsg(null);
@@ -137,7 +165,10 @@ export default function SessionPage() {
       const grew = res.new_node_ids?.length ?? 0;
       if (res.grade_result) {
         if (res.grade_result.status !== "pending") {
-          completeDraftAttempt(`${userId}:session:${sessionId}:${vars.nodeId}`, sessionQ.data?.learning_session.lessons[vars.nodeId]?.exercise?.revision ?? "legacy");
+          completeDraftAttempt(
+            `${userId}:session:${sessionId}:${vars.nodeId}`,
+            sessionQ.data?.learning_session.lessons[vars.nodeId]?.exercise?.revision ?? "legacy",
+          );
         }
         setGradeOutcome({
           nodeId: vars.nodeId,
@@ -168,21 +199,29 @@ export default function SessionPage() {
       setErrorMsg(e.message);
       try {
         const saved = await api.getAttempt(userId!, vars.attemptId);
-        if (saved.status !== "pending" && !saved.applied) setRecoverableAttempt({ nodeId: vars.nodeId, attemptId: vars.attemptId });
-      } catch { /* The original error and saved draft remain available for retry. */ }
+        if (saved.status !== "pending" && !saved.applied) {
+          setRecoverableAttempt({ nodeId: vars.nodeId, attemptId: vars.attemptId });
+        }
+      } catch {
+        /* The original error and saved draft remain available for retry. */
+      }
       setStatusScrollTicket((n) => n + 1);
     },
   });
 
   const recover = useMutation({
-    mutationFn: ({ nodeId, attemptId }: { nodeId: string; attemptId: string }) => api.applyAttempt(userId!, sessionId, nodeId, attemptId),
+    mutationFn: ({ nodeId, attemptId }: { nodeId: string; attemptId: string }) =>
+      api.applyAttempt(userId!, sessionId, nodeId, attemptId),
     onSuccess: (res, vars) => {
       writeBack(res);
       setRecoverableAttempt(null);
       setErrorMsg(null);
       const grew = res.new_node_ids?.length ?? 0;
       if (res.grade_result) {
-        completeDraftAttempt(`${userId}:session:${sessionId}:${vars.nodeId}`, sessionQ.data?.learning_session.lessons[vars.nodeId]?.exercise?.revision ?? "legacy");
+        completeDraftAttempt(
+          `${userId}:session:${sessionId}:${vars.nodeId}`,
+          sessionQ.data?.learning_session.lessons[vars.nodeId]?.exercise?.revision ?? "legacy",
+        );
         setGradeOutcome({ nodeId: vars.nodeId, result: res.grade_result, newNodeCount: grew });
       }
       if (grew > 0) {
@@ -202,7 +241,8 @@ export default function SessionPage() {
   });
 
   const assess = useMutation({
-    mutationFn: ({ answers, action }: { answers?: number[]; action: "submit" | "skip" | "resume" }) => api.gradeAssessment(userId!, sessionId, answers, action, sessionQ.data?.learning_session.assessment?.quiz_revision),
+    mutationFn: ({ answers, action }: { answers?: number[]; action: "submit" | "skip" | "resume" }) =>
+      api.gradeAssessment(userId!, sessionId, answers, action, sessionQ.data?.learning_session.assessment?.quiz_revision),
     onSuccess: (res) => {
       writeBack(res);
       if (res.learning_session.assessment?.results) {
@@ -229,17 +269,43 @@ export default function SessionPage() {
     onError: (e) => setErrorMsg(e.message),
   });
 
-  if (ready && !userId) {
-    return null;
+  if (ready && !userId) return null;
+  if (!ready || sessionQ.isLoading) {
+    return (
+      <div className="min-h-screen">
+        <AppHeader backLabel="All paths" onBack={() => router.push("/")} title="Loading path…" />
+        <SessionSkeleton />
+      </div>
+    );
   }
-  if (!ready || sessionQ.isLoading) return <Center>Loading path…</Center>;
-  if (sessionQ.isError || !sessionQ.data) return <Center>Couldn’t load this path.</Center>;
+  if (sessionQ.isError || !sessionQ.data) {
+    return (
+      <div className="min-h-screen">
+        <AppHeader backLabel="All paths" onBack={() => router.push("/")} title="Path unavailable" />
+        <main className="mx-auto max-w-2xl px-6 py-16">
+          <AlertBanner
+            tone="error"
+            title="Couldn’t load this path"
+            actions={
+              <Button variant="secondary" size="sm" onClick={() => void sessionQ.refetch()}>
+                Retry
+              </Button>
+            }
+          >
+            The learning path could not be retrieved. Check your connection and try again.
+          </AlertBanner>
+        </main>
+      </div>
+    );
+  }
 
   const session = sessionQ.data.learning_session;
   const total = session.skill_graph.nodes.length;
   const complete = completeNodeIds(session.skill_graph, session.node_state).size;
   const selected = session.selected_node;
-  const pendingAssessment = !!session.assessment && (session.assessment.status === "pending" || (!session.assessment.status && !session.assessment.submitted));
+  const pendingAssessment =
+    !!session.assessment &&
+    (session.assessment.status === "pending" || (!session.assessment.status && !session.assessment.submitted));
 
   const handleOpenNode = (nodeId: string, locked: boolean) => {
     setLockMsg(null);
@@ -258,202 +324,276 @@ export default function SessionPage() {
   };
 
   return (
-    <main className="mx-auto max-w-7xl px-6 py-10 pb-24 md:px-10">
-      {/* Mounted once, always present with a stable id — content generation (lesson compose), grading,
-          and graph growth (new prerequisite nodes) all change the page structurally with no focus
-          move, so a screen reader user otherwise gets no signal any of it happened. `polite` so it
-          never interrupts; kept terse, one line, replaced (not appended) so it never spams. */}
+    <div className="min-h-screen pb-24">
       <div aria-live="polite" aria-atomic="true" className="sr-only">
         {liveMessage}
       </div>
-      <header className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <button onClick={() => router.push("/")} className="text-sm text-text-muted hover:text-text">
-            ← All paths
-          </button>
-          <h1 className="mt-1 text-3xl font-semibold tracking-tight text-text-strong">
-            {session.summary ?? "Your learning path"}
-          </h1>
-        </div>
-        <div className="surface px-6 py-3 text-right">
-          <p className="text-3xl font-semibold" style={{ color: "var(--color-mastered)" }}>
-            {complete}
-            <span className="text-text-muted">/{total}</span>
-          </p>
-          <p className="text-xs uppercase tracking-wider text-text-muted">skills complete</p>
-        </div>
-      </header>
 
-      {total > 0 && complete === total && (
-        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-ink-850/70 px-5 py-3.5">
-          <p className="text-sm font-medium" style={{ color: "var(--color-mastered)" }}>
-            🎉 Path complete — all {total} {total === 1 ? "skill" : "skills"} mastered.
-          </p>
-          <button
-            type="button"
-            onClick={() => router.push("/")}
-            className="accent-ring rounded-lg border border-white/15 px-3.5 py-1.5 text-xs font-medium text-text-strong hover:border-white/30"
-          >
-            Explore all paths →
-          </button>
-        </div>
-      )}
-
-      {/* The Reviewer agent's verdict, surfaced. The pipeline serves a rejected graph anyway (the
-          path is still completable), so the learner has to be told the plan may have a hole — but
-          only when the verdict is explicitly false; null/absent means "no verdict", not "failed". */}
-      {session.assessment?.submitted && session.assessment.results && !showResults && <button className="accent-ring mt-4 rounded-lg border px-4 py-2" onClick={() => setShowResults(true)}>Review assessment</button>}
-      {session.assessment?.status === "skipped" && <div className="mt-5 rounded-xl border border-white/10 p-4"><p className="font-medium">Diagnostic skipped</p><p className="mt-1 text-sm text-text-muted">No diagnostic score was recorded. You can continue on the roadmap or take it now.</p><button className="accent-ring mt-3 rounded-lg border px-4 py-2 text-sm" disabled={assess.isPending} onClick={() => assess.mutate({ action: "resume" })}>{assess.isPending ? "Resuming…" : "Take diagnostic now"}</button></div>}
-      {session.review_passed === false && <ReviewCaveat notes={session.review_notes} storageKey={`mindmorph.reviewDismissed.${userId}.${sessionId}`} />}
-      <EvidenceSources evidence={session.grounding} />
-
-      {pendingAssessment && session.assessment ? (
-        <section className="mt-8">
-          {errorMsg && (
-            <p
-              className="mb-3 rounded-lg border px-4 py-2 text-sm"
-              style={{ color: "var(--color-review)", borderColor: "var(--color-review)" }}
-            >
-              ⚠️ {errorMsg}
-            </p>
-          )}
-          <AssessmentQuiz
-            quiz={session.assessment.quiz}
-            submitting={assess.isPending}
-            onSubmit={(answers) => {
-              setErrorMsg(null);
-              assess.mutate({ answers, action: "submit" });
-            }}
-            onSkip={() => {
-              setErrorMsg(null);
-              assess.mutate({ action: "skip" });
-            }}
-          />
-        </section>
-      ) : showResults && session.assessment ? (
-        <section ref={resultsSectionRef} className="mt-8 scroll-mt-6">
-          <AssessmentResults 
-            assessment={session.assessment}
-            onContinue={() => {
-              setShowResults(false);
-              requestAnimationFrame(() => scrollToTop());
-            }}
-          />
-        </section>
-      ) : (
-        <>
-      {/* Stacked, full-width: the graph is the map up top; the lesson composes below it. */}
-      <section className="mt-8">
-        <SkillGraph
-          session={session}
-          focusNodeIds={rewireFocusIds}
-          onOpen={handleOpenNode}
-        />
-        <div ref={statusBannerRef} className="scroll-mt-6">
-          {lockMsg && (
-            <p
-              role="alert"
-              className="mt-3 rounded-lg border px-4 py-2 text-sm"
-              style={{ color: "var(--color-blocked)", borderColor: "var(--color-blocked)" }}
-            >
-              🔒 {lockMsg}
-            </p>
-          )}
-          {errorMsg && (
-            <p
-              role="alert"
-              className="mt-3 rounded-lg border px-4 py-2 text-sm"
-              style={{ color: "var(--color-review)", borderColor: "var(--color-review)" }}
-            >
-              ⚠️ {errorMsg}
-            </p>
-          )}
-          {errorMsg && <button className="accent-ring mt-2 rounded-lg border px-4 py-2" onClick={() => { void sessionQ.refetch(); setErrorMsg(null); }}>Reload saved progress</button>}
-          {recoverableAttempt && <button className="accent-ring ml-2 mt-2 rounded-lg border px-4 py-2" disabled={recover.isPending} onClick={() => recover.mutate(recoverableAttempt)}>{recover.isPending ? "Recovering assessment…" : "Recover saved assessment"}</button>}
-          {open.isPending && (
-            <p className="mt-3 flex items-center gap-2 text-sm text-text-muted">
-              <span className="lesson-skeleton-spinner" />
-              Composing lesson…
-            </p>
-          )}
-        </div>
-      </section>
-
-      <RoadmapSchedule
-        session={session}
-        updating={scheduleMut.isPending}
-        onUpdateSchedule={(payload) => scheduleMut.mutate(payload)}
-        onOpenNode={handleOpenNode}
-      />
-
-      <section ref={lessonSectionRef} className="mt-8 scroll-mt-6">
-        {open.isPending ? (
-          <LessonSkeleton />
-        ) : gradeOutcome && gradeOutcome.nodeId === selected ? (
-          // The grade just came back — show the result panel prominently.
-          <GradedOutcome
-            outcome={gradeOutcome}
-            label={session.skill_graph.nodes.find((n) => n.id === gradeOutcome.nodeId)?.label}
-            locked={lockedNodeIds(session.skill_graph, session.node_state).has(gradeOutcome.nodeId)}
-            allComplete={total > 0 && complete === total}
-            weaknesses={session.node_state[gradeOutcome.nodeId]?.weaknesses ?? []}
-            onOpenExercise={() => handleOpenNode(gradeOutcome.nodeId, false)}
-            onExploreAll={() => router.push("/")}
-          />
-        ) : selected && session.lessons[selected] ? (
-          <LessonPanel
-            key={`${selected}:${session.lessons[selected]?.exercise?.revision ?? "legacy"}`}
-            session={session}
-            nodeId={selected}
-            draftScope={`${userId}:session:${sessionId}:${selected}`}
-            runBasePath={`/sessions/${encodeURIComponent(userId!)}/${encodeURIComponent(sessionId)}/run?node_id=${encodeURIComponent(selected)}`}
-            grading={grade.isPending}
-            onGrade={(solution, attemptId) => grade.mutate({ nodeId: selected, solution, attemptId })}
-            onFlag={() => flag.mutate(selected)}
-            flagging={flag.isPending}
-            onNewPractice={() => practice.mutate(selected)}
-            preparingPractice={practice.isPending}
-          />
-        ) : (
-          <div className="surface flex min-h-[160px] items-center justify-center p-8 text-center text-text-muted">
-            Pick a skill on the graph to open its lesson.
+      <AppHeader
+        backLabel="All paths"
+        onBack={() => router.push("/")}
+        subtitle="Learning Path"
+        title={session.summary ?? "Your learning path"}
+        rightSlot={
+          <div className="flex items-center gap-2 rounded-xl border border-white/10 bg-ink-850 px-3.5 py-1.5">
+            <span className="font-mono text-sm font-semibold text-mastered">
+              {complete}
+              <span className="text-text-muted">/{total}</span>
+            </span>
+            <span className="hidden text-[11px] uppercase tracking-wider text-text-muted sm:inline">
+              complete
+            </span>
           </div>
-        )}
-      </section>
-
-      {selected && <PracticeHistory
-        key={selected}
-        events={session.events}
-        nodeId={selected}
-        label={session.skill_graph.nodes.find((node) => node.id === selected)?.label ?? selected}
-        exerciseHistory={session.lessons[selected]?.exercise?.history}
-      />}
-
-      <TutorChat
-        userId={userId!}
-        sessionId={sessionId}
-        nodeId={selected ?? null}
-        history={session.chat ?? []}
-        sessionKey={key}
-        contextLabel={
-          selected
-            ? session.skill_graph.nodes.find((n) => n.id === selected)?.label
-            : undefined
+        }
+        subBar={
+          !pendingAssessment && !showResults ? (
+            <nav aria-label="Workspace sections" className="flex flex-wrap items-center gap-2">
+              <Button variant="ghost" size="sm" onClick={() => scrollToElement(mapSectionRef.current, "start")}>
+                Skill Map
+              </Button>
+              {session.schedule && (
+                <Button variant="ghost" size="sm" onClick={() => scrollToElement(scheduleSectionRef.current, "start")}>
+                  Schedule
+                </Button>
+              )}
+              <Button variant="ghost" size="sm" onClick={() => scrollToElement(lessonSectionRef.current, "start")}>
+                {selected ? "Active Lesson" : "Lesson"}
+              </Button>
+              {selected && (
+                <Button variant="ghost" size="sm" onClick={() => scrollToElement(historySectionRef.current, "start")}>
+                  History
+                </Button>
+              )}
+            </nav>
+          ) : undefined
         }
       />
-        </>
+
+      <main className="mx-auto max-w-7xl px-4 pt-6 sm:px-6 md:px-10">
+        {total > 0 && complete === total && (
+          <AlertBanner
+            tone="success"
+            role="status"
+            className="mb-5"
+            actions={
+              <Button variant="secondary" size="sm" onClick={() => router.push("/")}>
+                Explore all paths →
+              </Button>
+            }
+          >
+            🎉 Path complete — all {total} {total === 1 ? "skill" : "skills"} mastered.
+          </AlertBanner>
+        )}
+
+        {session.assessment?.submitted && session.assessment.results && !showResults && (
+          <div className="mb-4">
+            <Button variant="secondary" size="sm" onClick={() => setShowResults(true)}>
+              Review assessment
+            </Button>
+          </div>
+        )}
+
+        {session.assessment?.status === "skipped" && (
+          <AlertBanner
+            tone="info"
+            role="status"
+            title="Diagnostic skipped"
+            className="mb-5"
+            actions={
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={assess.isPending}
+                onClick={() => assess.mutate({ action: "resume" })}
+              >
+                {assess.isPending ? "Resuming…" : "Take diagnostic now"}
+              </Button>
+            }
+          >
+            No diagnostic score was recorded. You can continue on the roadmap or take it now.
+          </AlertBanner>
+        )}
+
+        {session.review_passed === false && (
+          <ReviewCaveat
+            notes={session.review_notes}
+            storageKey={`mindmorph.reviewDismissed.${userId}.${sessionId}`}
+          />
+        )}
+        <EvidenceSources evidence={session.grounding} />
+
+        {pendingAssessment && session.assessment ? (
+          <section className="mt-6">
+            {errorMsg && <AlertBanner tone="error" className="mb-4">{errorMsg}</AlertBanner>}
+            <AssessmentQuiz
+              quiz={session.assessment.quiz}
+              submitting={assess.isPending}
+              onSubmit={(answers) => {
+                setErrorMsg(null);
+                assess.mutate({ answers, action: "submit" });
+              }}
+              onSkip={() => {
+                setErrorMsg(null);
+                assess.mutate({ action: "skip" });
+              }}
+            />
+          </section>
+        ) : showResults && session.assessment ? (
+          <section ref={resultsSectionRef} className="mt-6 scroll-mt-24">
+            <AssessmentResults
+              assessment={session.assessment}
+              onContinue={() => {
+                setShowResults(false);
+                requestAnimationFrame(() => scrollToTop());
+              }}
+            />
+          </section>
+        ) : (
+          <>
+            <section ref={mapSectionRef} className="mt-6 scroll-mt-28">
+              <SkillGraph
+                session={session}
+                focusNodeIds={rewireFocusIds}
+                onOpen={handleOpenNode}
+              />
+              <div ref={statusBannerRef} className="mt-3 space-y-2 scroll-mt-28">
+                {lockMsg && <AlertBanner tone="warning">{lockMsg}</AlertBanner>}
+                {errorMsg && (
+                  <AlertBanner
+                    tone="error"
+                    actions={
+                      <>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => {
+                            void sessionQ.refetch();
+                            setErrorMsg(null);
+                          }}
+                        >
+                          Reload saved progress
+                        </Button>
+                        {recoverableAttempt && (
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            loading={recover.isPending}
+                            onClick={() => recover.mutate(recoverableAttempt)}
+                          >
+                            {recover.isPending ? "Recovering assessment…" : "Recover saved assessment"}
+                          </Button>
+                        )}
+                      </>
+                    }
+                  >
+                    {errorMsg}
+                  </AlertBanner>
+                )}
+                {!errorMsg && recoverableAttempt && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    loading={recover.isPending}
+                    onClick={() => recover.mutate(recoverableAttempt)}
+                  >
+                    {recover.isPending ? "Recovering assessment…" : "Recover saved assessment"}
+                  </Button>
+                )}
+                {open.isPending && (
+                  <p className="flex items-center gap-2 text-sm text-text-muted">
+                    <span className="lesson-skeleton-spinner" />
+                    Composing lesson…
+                  </p>
+                )}
+              </div>
+            </section>
+
+            <div ref={scheduleSectionRef} className="scroll-mt-28">
+              <RoadmapSchedule
+                session={session}
+                updating={scheduleMut.isPending}
+                onUpdateSchedule={(payload) => scheduleMut.mutate(payload)}
+                onOpenNode={handleOpenNode}
+              />
+            </div>
+
+            <section ref={lessonSectionRef} className="mt-8 scroll-mt-28">
+              {open.isPending ? (
+                <LessonSkeleton />
+              ) : gradeOutcome && gradeOutcome.nodeId === selected ? (
+                <GradedOutcome
+                  outcome={gradeOutcome}
+                  label={session.skill_graph.nodes.find((n) => n.id === gradeOutcome.nodeId)?.label}
+                  locked={lockedNodeIds(session.skill_graph, session.node_state).has(gradeOutcome.nodeId)}
+                  allComplete={total > 0 && complete === total}
+                  weaknesses={session.node_state[gradeOutcome.nodeId]?.weaknesses ?? []}
+                  onOpenExercise={() => handleOpenNode(gradeOutcome.nodeId, false)}
+                  onExploreAll={() => router.push("/")}
+                />
+              ) : selected && session.lessons[selected] ? (
+                <LessonPanel
+                  key={`${selected}:${session.lessons[selected]?.exercise?.revision ?? "legacy"}`}
+                  session={session}
+                  nodeId={selected}
+                  draftScope={`${userId}:session:${sessionId}:${selected}`}
+                  runBasePath={`/sessions/${encodeURIComponent(userId!)}/${encodeURIComponent(sessionId)}/run?node_id=${encodeURIComponent(selected)}`}
+                  grading={grade.isPending}
+                  onGrade={(solution, attemptId) => grade.mutate({ nodeId: selected, solution, attemptId })}
+                  onFlag={() => flag.mutate(selected)}
+                  flagging={flag.isPending}
+                  onNewPractice={() => practice.mutate(selected)}
+                  preparingPractice={practice.isPending}
+                />
+              ) : (
+                <div className="surface flex min-h-[160px] flex-col items-center justify-center gap-2 p-8 text-center text-text-muted">
+                  <p className="text-sm font-medium text-text-strong">Ready to start?</p>
+                  <p className="text-xs">Pick an unlocked skill on the map above to open its lesson and practice.</p>
+                </div>
+              )}
+            </section>
+
+            {selected && (
+              <div ref={historySectionRef} className="scroll-mt-28">
+                <PracticeHistory
+                  key={selected}
+                  events={session.events}
+                  nodeId={selected}
+                  label={session.skill_graph.nodes.find((node) => node.id === selected)?.label ?? selected}
+                  exerciseHistory={session.lessons[selected]?.exercise?.history}
+                />
+              </div>
+            )}
+
+            <TutorChat
+              userId={userId!}
+              sessionId={sessionId}
+              nodeId={selected ?? null}
+              history={session.chat ?? []}
+              sessionKey={key}
+              contextLabel={
+                selected ? session.skill_graph.nodes.find((n) => n.id === selected)?.label : undefined
+              }
+            />
+          </>
+        )}
+      </main>
+
+      {showBackToMap && !pendingAssessment && !showResults && (
+        <div className="fixed bottom-6 left-6 z-30">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => scrollToElement(mapSectionRef.current, "start")}
+            className="shadow-xl backdrop-blur-md"
+          >
+            ↑ Back to Map
+          </Button>
+        </div>
       )}
-    </main>
+    </div>
   );
 }
 
-// An editor's note, not a failure state: a slim gold-edged strip under the header rather than a
-// `.surface` card, so it reads as an annotation on the roadmap instead of competing with it.
-// `<aside>` (complementary landmark), never role="alert" — nothing has *happened*, this is standing
-// context present on load. `notes` is model-generated and untrusted, so it goes through JSX text
-// interpolation only: no markdown, no dangerouslySetInnerHTML, nothing that could inject markup.
-// Dismissal is in-memory (state lives here, so the page's early returns can't reorder hooks) — the
-// note is slight enough that surviving a reload costs nothing.
 function ReviewCaveat({ notes, storageKey }: { notes?: string | null; storageKey: string }) {
   const [dismissed, setDismissed] = useState(false);
 
@@ -480,7 +620,7 @@ function ReviewCaveat({ notes, storageKey }: { notes?: string | null; storageKey
   return (
     <aside
       aria-label="Note about this path"
-      className="mt-6 flex items-start gap-4 rounded-lg border-l-2 py-3 pl-4 pr-3"
+      className="mt-5 flex items-start gap-4 rounded-xl border-l-2 py-3 pl-4 pr-3"
       style={{ borderColor: "var(--color-gold-dim)", background: "oklch(80% 0.12 85 / 0.05)" }}
     >
       <div className="flex-1">
@@ -492,18 +632,13 @@ function ReviewCaveat({ notes, storageKey }: { notes?: string | null; storageKey
           Worth a second look if something feels missing as you work through it.
         </p>
       </div>
-      <button
-        onClick={dismiss}
-        aria-label="Dismiss reviewer’s note"
-        className="accent-ring rounded px-2 py-1 text-sm text-text-muted hover:text-text"
-      >
+      <Button variant="ghost" size="sm" onClick={dismiss} aria-label="Dismiss reviewer’s note">
         ✕
-      </button>
+      </Button>
     </aside>
   );
 }
 
-// Shown in place of the lesson panel after a grade is received, so the learner clearly sees what happened.
 function GradedOutcome({
   outcome,
   label,
@@ -521,7 +656,10 @@ function GradedOutcome({
   onOpenExercise: () => void;
   onExploreAll: () => void;
 }) {
-  const scored = !outcome.result.harness_error && (outcome.result.status == null || outcome.result.status === "graded") && outcome.result.score != null;
+  const scored =
+    !outcome.result.harness_error &&
+    (outcome.result.status == null || outcome.result.status === "graded") &&
+    outcome.result.score != null;
   const mastered = scored && outcome.result.mastery_eligible !== false && outcome.result.score! >= 80;
 
   return (
@@ -533,21 +671,19 @@ function GradedOutcome({
 
       <GradeResult result={outcome.result} />
 
-      <div className="mt-4 flex flex-wrap items-center gap-3">
+      <div className="mt-5 flex flex-wrap items-center gap-3">
         {!locked && (
-          <button type="button" onClick={onOpenExercise} className="accent-ring rounded-lg border px-4 py-2 text-sm">
-            Return to saved exercise{["pending", "retryable_error", "platform_error"].includes(outcome.result.status ?? "") ? " to retry" : ""}
-          </button>
+          <Button variant="secondary" size="md" onClick={onOpenExercise}>
+            Return to saved exercise
+            {["pending", "retryable_error", "platform_error"].includes(outcome.result.status ?? "")
+              ? " to retry"
+              : ""}
+          </Button>
         )}
         {mastered && allComplete && (
-          <button
-            type="button"
-            onClick={onExploreAll}
-            className="accent-ring rounded-lg px-4 py-2 text-sm font-medium text-ink-900"
-            style={{ background: "var(--color-gold)" }}
-          >
+          <Button variant="primary" size="md" onClick={onExploreAll}>
             Explore all paths →
-          </button>
+          </Button>
         )}
       </div>
 
@@ -562,15 +698,15 @@ function GradedOutcome({
         </div>
       )}
 
-      <div className="mt-6 border-t border-white/5 pt-5 text-sm text-text-muted">
+      <div className="mt-6 border-t border-white/8 pt-5 text-sm text-text-muted">
         {!scored ? (
           <p>Your progress is unchanged. Return to your saved exercise to review your response or retry assessment.</p>
         ) : mastered && allComplete ? (
-          <p className="font-medium" style={{ color: "var(--color-mastered)" }}>
+          <p className="font-medium text-mastered">
             🎉 Awesome work! You&apos;ve mastered this skill and completed the entire learning path.
           </p>
         ) : mastered ? (
-          <p className="font-medium" style={{ color: "var(--color-mastered)" }}>
+          <p className="font-medium text-mastered">
             Awesome work! You&apos;ve mastered this skill. Pick the next available skill on the map to continue your path.
           </p>
         ) : locked ? (
@@ -595,11 +731,5 @@ function GradedOutcome({
         )}
       </div>
     </article>
-  );
-}
-
-function Center({ children }: { children: React.ReactNode }) {
-  return (
-    <main className="grid min-h-screen place-items-center px-6 text-text-muted">{children}</main>
   );
 }

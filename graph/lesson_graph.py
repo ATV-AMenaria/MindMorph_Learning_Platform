@@ -36,6 +36,7 @@ class LessonState(TypedDict, total=False):
     path_context: Optional[str]       # overall goal — keeps the lesson in the path's language
     learner_profile: Optional[dict]
     primary_language: Optional[str]
+    daily_minutes: Optional[int]
     public_query: Optional[str]
     grounding: Optional[dict]
     # Derived.
@@ -72,18 +73,19 @@ def build_lesson_graph(content_graph: Optional[Any] = None, exercise_graph: Opti
         prior_feedback = ", ".join(weaknesses) if weaknesses else None
         logger.info("Lesson: composing content for skill %r", skill_query)
         with span("lesson.content"):
-            out = await content_graph.ainvoke(
-                {
-                    "user_query": skill_query,
-                    "format_type": state.get("format_type", "B"),
-                    "prior_feedback": prior_feedback,
-                    "user_id": state.get("user_id"),
-                    "public_query": state.get("public_query"),
-                    "path_context": state.get("path_context"),
-                    "primary_language": state.get("primary_language"),
-                    "learner_profile": state.get("learner_profile"),
-                }
-            )
+            content_payload = {
+                "user_query": skill_query,
+                "format_type": state.get("format_type", "B"),
+                "prior_feedback": prior_feedback,
+                "user_id": state.get("user_id"),
+                "public_query": state.get("public_query"),
+                "path_context": state.get("path_context"),
+                "primary_language": state.get("primary_language"),
+                "learner_profile": state.get("learner_profile"),
+            }
+            if state.get("daily_minutes") is not None:
+                content_payload["daily_minutes"] = state["daily_minutes"]
+            out = await content_graph.ainvoke(content_payload)
         return {"skill_query": skill_query, "content": out.get("final_content"),
                 "grounding": out.get("grounding")}
 

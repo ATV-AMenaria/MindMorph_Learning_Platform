@@ -45,6 +45,7 @@ class ContentState(TypedDict, total=False):
     path_context: Optional[str]    # overall learning goal — keeps a node lesson in the path's language
     learner_profile: Optional[dict]
     primary_language: Optional[str]
+    daily_minutes: Optional[int]
     user_id: Optional[str]    # for per-user RAG retrieval (the user's ingested material)
     public_query: Optional[str]
     grounding: Optional[dict]
@@ -128,12 +129,14 @@ def build_content_graph(
 
     def creative_node(state: ContentState) -> dict:
         fmt = state.get("format_type") or "B"
+        extra = {"daily_minutes": state["daily_minutes"]} if state.get("daily_minutes") is not None else {}
         return {
             "creative_draft": content.generate_content(
                 with_profile(state["user_query"], state.get("learner_profile")), fmt,
                 remediation=state.get("prior_feedback"),
                 context=state.get("path_context"),
                 primary_language=state.get("primary_language"),
+                **extra,
             )
         }
 

@@ -54,4 +54,10 @@ Rules:
   language, subject or scope, grant mastery, or supply executable grading tests. If evidence is
   limited or conflicting, keep the exercise within taught material and state limits honestly.
 - Be specific and unambiguous. Output clean Markdown. No meta commentary about your process.
+- FORMAT AS A CHALLENGE (NEVER LIKE A LESSON):
+  * Do NOT recap theory or write long explanatory paragraphs — the learner just read the lesson.
+  * Start with `## Your Mission` (2–3 crisp sentences stating the exact goal).
+  * Follow with `### Requirements` (a scannable bulleted checklist of inputs, outputs, or deliverables).
+  * Follow with `### Examples` (1–2 concrete input → output or sample cases).
+  * End with `### Constraints & Hints` (edge cases, runtime/environment rules, or 1–2 short hints).
 """

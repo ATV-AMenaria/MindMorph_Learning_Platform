@@ -38,6 +38,7 @@ class ContentAgent:
         remediation: Optional[str] = None,
         context: Optional[str] = None,
         primary_language: Optional[str] = None,
+        daily_minutes: Optional[int] = None,
     ) -> str:
         """
         Generates content based on the selected format.
@@ -64,6 +65,24 @@ class ContentAgent:
                 f"{system_prompt}\n\n"
                 f"IMPORTANT: All code examples MUST be in {primary_language}. Do not use any other language for code snippets."
             )
+
+        if daily_minutes is not None:
+            if daily_minutes <= 45:
+                pace_note = (
+                    f"DAILY STUDY PACE ({daily_minutes} min/day): Keep this lesson tight and focused on "
+                    "one clear milestone that fits comfortably in a short daily sitting."
+                )
+            elif daily_minutes <= 120:
+                pace_note = (
+                    f"DAILY STUDY PACE ({daily_minutes} min/day): Balance depth and clarity for a focused "
+                    "daily study block, with practical examples and clear takeaways."
+                )
+            else:
+                pace_note = (
+                    f"DAILY STUDY PACE ({daily_minutes} min/day): The learner has an intensive daily study "
+                    "block — include richer nuance, edge cases, and real-world depth."
+                )
+            system_prompt = f"{system_prompt}\n\n{pace_note}"
 
         # Keep a prerequisite lesson consistent with the overall path: same language(s), tools, frameworks.
         # Without this, a generic node like "Programming Fundamentals" defaults to Python even on a
